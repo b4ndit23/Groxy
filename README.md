@@ -1,3 +1,4 @@
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/J3J41UVIX7)
 # Groxy
 - Groxy is a powerful and customizable `HTTP/HTTPS` proxy written in `Go`. It is designed to handle both transparent and target-specific proxying, with support for various authentication methods, custom headers, `User-Agent` rotation, `TLS` certificate management, dynamic certificate rotation traffic obfuscation, and worker pools for handling concurrent requests.
 - Groxy is designed to be flexible, allowing you to configure it for different use cases, such as load balancing, traffic monitoring, or secure tunneling.
