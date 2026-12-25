@@ -7,14 +7,18 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"Groxy/auth"
+	"Groxy/dashboard"
 	"Groxy/logger"
+	"Groxy/policy"
 	"Groxy/proxy"
 	"Groxy/servers"
+	"Groxy/telemetry"
 )
 
 func main() {
@@ -27,6 +31,8 @@ func main() {
 	authUsername := flag.String("auth-username", "", "Username (basic auth)")
 	authPassword := flag.String("auth-password", "", "Password (basic auth)")
 	logLevel := flag.String("log-level", "info", "Log level: debug|info|warn|error")
+	dashboardAddr := flag.String("dashboard", "127.0.0.1:8081", "Dashboard listen address (empty disables the dashboard)")
+	settings := flag.String("settings", "", `Settings JSON path (empty = os.UserConfigDir()/groxy/settings.json; "off" = in-memory only)`)
 	flag.Parse()
 
 	lvl, err := logger.ParseLevel(*logLevel)
@@ -57,6 +63,13 @@ func main() {
 		}
 	}
 
+	settingsPath := resolveSettingsPath(*settings, lg)
+	pol, err := policy.New(settingsPath)
+	if err != nil {
+		fatal(err)
+	}
+	tel := telemetry.New(1000)
+
 	p, err := proxy.New(proxy.Config{
 		Target:       target,
 		Timeout:      *timeout,
@@ -64,6 +77,8 @@ func main() {
 		Auth:         authn,
 		CustomHeader: *customHeader,
 		ListenAddr:   *listen,
+		Telemetry:    tel,
+		Policy:       pol,
 	})
 	if err != nil {
 		fatal(err)
@@ -79,14 +94,46 @@ func main() {
 		lg.Infof("groxy listening on %s (forward proxy: HTTP + CONNECT)", srv.Addr())
 	}
 
+	var dashSrv *servers.Server
+	if *dashboardAddr != "" {
+		mode := "forward"
+		if target != nil {
+			mode = "reverse"
+		}
+		dash, err := dashboard.New(dashboard.Config{
+			Listen:       *dashboardAddr,
+			Logger:       lg,
+			Telemetry:    tel,
+			Policy:       pol,
+			Mode:         mode,
+			ProxyAddr:    *listen,
+			SettingsPath: settingsPath,
+			Version:      "dev",
+		})
+		if err != nil {
+			fatal(err)
+		}
+		dashSrv = servers.New(*dashboardAddr, dash.Handler())
+		if err := dashSrv.Start(); err != nil {
+			fatal(err)
+		}
+		lg.Infof("groxy dashboard on http://%s/ (open in your browser)", dashSrv.Addr())
+	}
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	var dashErr <-chan error
+	if dashSrv != nil {
+		dashErr = dashSrv.Err()
+	}
 
 	select {
 	case sig := <-sigCh:
 		lg.Infof("received signal %v, shutting down", sig)
 	case err := <-srv.Err():
 		lg.Errorf("server error: %v", err)
+	case err := <-dashErr:
+		lg.Errorf("dashboard server error: %v", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -94,8 +141,32 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		lg.Errorf("server shutdown error: %v", err)
 	}
+	if dashSrv != nil {
+		if err := dashSrv.Shutdown(ctx); err != nil {
+			lg.Errorf("dashboard shutdown error: %v", err)
+		}
+	}
 	p.Close()
 	lg.Infof("groxy stopped")
+}
+
+// resolveSettingsPath maps the -settings flag to a loadable path. Empty picks
+// the per-user config directory, "off" forces in-memory settings, and any other
+// value is used verbatim.
+func resolveSettingsPath(flagValue string, lg *logger.Logger) string {
+	switch flagValue {
+	case "off":
+		return ""
+	case "":
+	default:
+		return flagValue
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		lg.Warnf("cannot determine user config dir (%v); using in-memory settings", err)
+		return ""
+	}
+	return filepath.Join(dir, "groxy", "settings.json")
 }
 
 func fatal(err error) {

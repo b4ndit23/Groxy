@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -196,7 +197,7 @@ func TestLogRequest(t *testing.T) {
 	out := buf.String()
 
 	for _, want := range []string{
-		"request: GET http://example.com/hello?x=1",
+		"request: GET http://example.com/hello?[redacted]",
 		"header: Authorization: [redacted]",
 		"header: Proxy-Authorization: [redacted]",
 		"header: Cookie: [redacted]",
@@ -228,8 +229,11 @@ func TestLogRequest(t *testing.T) {
 		}
 		bodies = append(bodies, m[2])
 	}
-	if bodies[0] != "request: GET http://example.com/hello?x=1" {
+	if bodies[0] != "request: GET http://example.com/hello?[redacted]" {
 		t.Errorf("first line = %q, want request line", bodies[0])
+	}
+	if strings.Contains(out, "?x=1") || strings.Contains(out, "x=1") {
+		t.Errorf("query string leaked into debug log:\n%s", out)
 	}
 	assertSortedHeaderLines(t, bodies[1:])
 }
@@ -335,4 +339,54 @@ func TestConcurrentLogging(t *testing.T) {
 			t.Fatalf("line has %d level tags (interleaved writes): %q", n, line)
 		}
 	}
+}
+
+func TestRedactURL(t *testing.T) {
+	cases := []struct {
+		name string
+		in   *url.URL
+		want string
+	}{
+		{"nil", nil, ""},
+		{"no query", mustParseURL(t, "http://example.com/a/b"), "http://example.com/a/b"},
+		{"query", mustParseURL(t, "http://example.com/a/b?token=secret&x=1"), "http://example.com/a/b?[redacted]"},
+		{"force query", mustParseURL(t, "http://example.com/a?"), "http://example.com/a?[redacted]"},
+		{"path only with query", mustParseURL(t, "/a/b?session=abc"), "/a/b?[redacted]"},
+		{"path only", mustParseURL(t, "/a/b"), "/a/b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactURL(tc.in)
+			if got != tc.want {
+				t.Fatalf("RedactURL = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(got, "secret") || strings.Contains(got, "session=abc") {
+				t.Fatalf("RedactURL leaked query value: %q", got)
+			}
+		})
+	}
+}
+
+func TestRedactQueryString(t *testing.T) {
+	cases := map[string]string{
+		"http://host/p?x=1": "http://host/p?[redacted]",
+		"/p?x=1":            "/p?[redacted]",
+		"host:443":          "host:443",
+		"/p":                "/p",
+		"/p?a=1?b=2":        "/p?[redacted]",
+	}
+	for in, want := range cases {
+		if got := RedactQueryString(in); got != want {
+			t.Errorf("RedactQueryString(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", raw, err)
+	}
+	return u
 }

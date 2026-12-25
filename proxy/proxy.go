@@ -12,17 +12,21 @@ import (
 
 	"Groxy/auth"
 	"Groxy/logger"
+	"Groxy/policy"
+	"Groxy/telemetry"
 )
 
 // Config configures a Proxy. A nil Target selects forward-proxy mode
 // (HTTP + CONNECT); a non-nil Target selects reverse-proxy mode.
 type Config struct {
-	Target       *url.URL           // nil => forward proxy (HTTP + CONNECT)
-	Timeout      time.Duration      // upstream dial / response-header timeout; <=0 => 30s
-	Logger       *logger.Logger     // required
-	Auth         auth.Authenticator // nil => no auth check
-	CustomHeader string             // "Name: value" added to every outgoing request
-	ListenAddr   string             // "host:port" Groxy listens on; used for the self-loop guard
+	Target       *url.URL             // nil => forward proxy (HTTP + CONNECT)
+	Timeout      time.Duration        // upstream dial / response-header timeout; <=0 => 30s
+	Logger       *logger.Logger       // required
+	Auth         auth.Authenticator   // nil => no auth check
+	CustomHeader string               // "Name: value" added to every outgoing request
+	ListenAddr   string               // "host:port" Groxy listens on; used for the self-loop guard
+	Telemetry    *telemetry.Collector // optional; nil disables recording
+	Policy       *policy.Policy       // optional; nil = no rules, never paused
 }
 
 // Proxy is an HTTP forward proxy (HTTP + CONNECT) or a reverse proxy.
@@ -87,11 +91,23 @@ func (p *Proxy) Close() {
 func (p *Proxy) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p.cfg.Auth != nil && !p.cfg.Auth.Authenticate(r) {
-			p.cfg.Logger.Warnf("proxy authentication required: %s %s", r.Method, r.RequestURI)
+			p.cfg.Logger.Warnf("proxy authentication required: %s %s", r.Method, logger.RedactQueryString(r.RequestURI))
 			w.Header().Set("Proxy-Authenticate", `Basic realm="groxy"`)
 			http.Error(w, "proxy authentication required", http.StatusProxyAuthRequired)
 			return
 		}
+		p.cfg.Telemetry.IncInflight()
+		defer p.cfg.Telemetry.DecInflight()
+
+		if p.cfg.Policy.Paused() {
+			start := time.Now()
+			http.Error(w, "groxy is paused", http.StatusServiceUnavailable)
+			ev := p.pausedEvent(r)
+			ev.DurationMs = time.Since(start).Milliseconds()
+			p.record(ev)
+			return
+		}
+
 		if p.cfg.Target != nil {
 			p.serveReverse(w, r)
 			return
@@ -104,10 +120,12 @@ func (p *Proxy) Handler() http.Handler {
 	})
 }
 
-// statusWriter records the first status code written through it.
+// statusWriter records the first status code written through it and counts the
+// bytes of response body written.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	bytes  int64
 }
 
 func (s *statusWriter) WriteHeader(code int) {
@@ -122,7 +140,9 @@ func (s *statusWriter) Write(b []byte) (int, error) {
 	if s.status == 0 {
 		s.status = http.StatusOK
 	}
-	return s.ResponseWriter.Write(b)
+	n, err := s.ResponseWriter.Write(b)
+	s.bytes += int64(n)
+	return n, err
 }
 
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
@@ -140,9 +160,65 @@ func (s *statusWriter) statusCode() int {
 	return s.status
 }
 
+func (s *statusWriter) bytesWritten() int64 { return s.bytes }
+
+// record stores one telemetry event; it is a no-op when recording is disabled.
+func (p *Proxy) record(ev telemetry.Event) {
+	if p.cfg.Telemetry == nil {
+		return
+	}
+	p.cfg.Telemetry.Record(ev)
+}
+
+// eventHost reduces an authority or URL host to a lowercase hostname without a
+// port or trailing root dot, so dashboard rows and policy matching agree.
+func eventHost(authority string) string {
+	h := strings.TrimSpace(authority)
+	if h == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
+	return strings.ToLower(strings.TrimSuffix(h, "."))
+}
+
+// pausedEvent builds the blocked event recorded when the pause switch rejects a
+// request before any mode dispatch.
+func (p *Proxy) pausedEvent(r *http.Request) telemetry.Event {
+	ev := telemetry.Event{
+		Kind:    "http",
+		Method:  r.Method,
+		Status:  http.StatusServiceUnavailable,
+		Blocked: true,
+	}
+	if r.Method == http.MethodConnect {
+		ev.Kind = "connect"
+		if target, ok := connectTarget(r); ok {
+			ev.Host = eventHost(target)
+		}
+		return ev
+	}
+	if r.URL != nil {
+		ev.Path = r.URL.Path
+		if r.URL.Host != "" {
+			ev.Host = eventHost(r.URL.Host)
+		}
+	}
+	if ev.Host == "" && p.cfg.Target != nil {
+		ev.Host = eventHost(p.cfg.Target.Host)
+	}
+	if ev.Host == "" {
+		ev.Host = eventHost(r.Host)
+	}
+	return ev
+}
+
 // errorHandler logs a forwarding failure and responds with 502.
 func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	p.cfg.Logger.Errorf("proxy error: %s %s: %v", r.Method, r.URL.String(), err)
+	p.cfg.Logger.Errorf("proxy error: %s %s: %v", r.Method, logger.RedactURL(r.URL), err)
 	http.Error(w, "bad gateway", http.StatusBadGateway)
 }
 

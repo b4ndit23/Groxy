@@ -35,8 +35,25 @@ curl -x http://127.0.0.1:8080 https://example.com/
 | `-auth-tokens` | — | comma-separated bearer tokens (token auth) |
 | `-auth-username` / `-auth-password` | — | credentials (basic auth) |
 | `-log-level` | `info` | `debug`, `info`, `warn`, `error` |
+| `-dashboard` | `127.0.0.1:8081` | dashboard listen address; empty disables the dashboard |
+| `-settings` | user config dir | settings JSON path; empty = `<os.UserConfigDir()>/groxy/settings.json`; `off` = in-memory only |
 
-Auth fails closed: an unknown method or missing credentials abort startup instead of letting requests through. Both `Authorization` and `Proxy-Authorization` are accepted; `basic` sends `Proxy-Authenticate: Basic realm="groxy"` on 407 so browsers prompt for the password. At `debug` level, header values for `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` are redacted from logs.
+Auth fails closed: an unknown method or missing credentials abort startup instead of letting requests through. Both `Authorization` and `Proxy-Authorization` are accepted; `basic` sends `Proxy-Authenticate: Basic realm="groxy"` on 407 so browsers prompt for the password. At `debug` level, header values for `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` are redacted from logs. Query strings are never logged either (they routinely carry session tokens): a URL with a query shows up as `?[redacted]`.
+
+## Dashboard
+
+By default Groxy starts a small dashboard on `http://127.0.0.1:8081/` (one port above the proxy). Open it in a browser:
+
+- **TRAFFIC** — live request log streamed over SSE: time, kind, method, host, path, status, duration, bytes. Filter by host/path, kind or status class.
+- **TUNNELS** — active `CONNECT` tunnels with live byte counters.
+- **RULES** — block host patterns (`*.doubleclick.net`-style globs), a `User-Agent` override, pause/resume the proxy, clear the log.
+- **SYSTEM** — read-only view of the running config.
+
+What the dashboard sees: HTTPS bodies are never decrypted; the log stores host, path without the query string, status, timing and byte counts — headers and query strings are never recorded.
+
+Security model: binds `127.0.0.1` only, refuses foreign `Host`/`Origin` headers, and every API call needs a per-process random token injected into the served page (another local page cannot read it). Settings (block rules, UA override, paused flag) persist in `settings.json`, written atomically with mode `0600`.
+
+Disable with `-dashboard ""`, move it with `-dashboard 127.0.0.1:8082`, keep settings in memory with `-settings off`.
 
 ## What Groxy does not do
 
@@ -48,7 +65,10 @@ Auth fails closed: an unknown method or missing credentials abort startup instea
 - `main.go` — flags and wiring
 - `proxy/` — forward proxy (HTTP + CONNECT) and reverse-proxy mode
 - `auth/` — `none` / `token` / `basic` authenticators
-- `logger/` — leveled logger with header redaction
+- `logger/` — leveled logger with header and query redaction
+- `telemetry/` — in-memory request log, counters and active-tunnel tracking
+- `policy/` — runtime settings (block rules, UA override, pause), atomic JSON persistence
+- `dashboard/` — localhost dashboard server and its embedded HTML/CSS/JS UI
 - `servers/` — listener and graceful shutdown
 
 ## Tests
@@ -59,7 +79,7 @@ go test ./...
 
 ## Ideas on the list
 
-Local dashboard (live request log, block rules, stats), upstream chaining (HTTP/SOCKS5), opt-in TLS interception, an obfuscated Groxy-to-Groxy tunnel, and a "free press" clean-reading mode that strips cookie walls from news sites.
+Upstream chaining (HTTP/SOCKS5), opt-in TLS interception, an obfuscated Groxy-to-Groxy tunnel, and a "free press" clean-reading mode that strips cookie walls from news sites.
 
 ## Contributing
 

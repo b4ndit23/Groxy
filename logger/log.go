@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -115,6 +116,32 @@ func headerLines(h http.Header) []string {
 	return lines
 }
 
+// RedactURL renders u without its query string, replacing a present query with
+// a "?[redacted]" marker. Query values routinely carry session tokens, reset
+// codes and magic-link secrets, so they never belong in a log line.
+func RedactURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	c := *u
+	if c.RawQuery != "" || c.ForceQuery {
+		c.RawQuery = ""
+		c.ForceQuery = false
+		return c.String() + "?[redacted]"
+	}
+	return c.String()
+}
+
+// RedactQueryString removes the query part from a raw request target
+// (e.g. "http://host/path?x=1" or "/path?x=1"), leaving a "?[redacted]" marker.
+func RedactQueryString(target string) string {
+	i := strings.IndexByte(target, '?')
+	if i < 0 {
+		return target
+	}
+	return target[:i] + "?[redacted]"
+}
+
 // LogRequest logs at DEBUG: request line + headers, sensitive values redacted, sorted names.
 func (l *Logger) LogRequest(r *http.Request) {
 	if !l.enabled(LevelDebug) || r == nil {
@@ -122,7 +149,7 @@ func (l *Logger) LogRequest(r *http.Request) {
 	}
 	url := ""
 	if r.URL != nil {
-		url = r.URL.String()
+		url = RedactURL(r.URL)
 	}
 	lines := make([]string, 0, 1+len(r.Header))
 	lines = append(lines, "request: "+r.Method+" "+url)

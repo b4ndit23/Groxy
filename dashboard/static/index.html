@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GROXY</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%2308090a'/%3E%3Cpath d='M16 5l9 11-9 11-9-11z' fill='%23b388ff'/%3E%3Cpath d='M16 11l4.5 5-4.5 5-4.5-5z' fill='%2308090a'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <noscript><p class="noscript">JavaScript is required for the live GROXY dashboard.</p></noscript>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">◆</span>
+        <span class="brand-name">GROXY</span>
+        <span class="brand-cursor" aria-hidden="true"></span>
+        <span class="brand-tag">loopback proxy console</span>
+      </div>
+      <div class="top-chips">
+        <span class="chip chip-mode"><span class="chip-k">MODE</span><span class="chip-v" id="chip-mode-val">—</span></span>
+        <span class="chip chip-proxy"><span class="chip-k">PROXY</span><span class="chip-v" id="chip-proxy-val">—</span></span>
+        <span class="chip chip-paused" id="chip-paused" hidden>PAUSED</span>
+        <span class="chip" title="in-flight requests"><span class="chip-k">ACTIVE</span><span class="chip-v" id="chip-active-val">0</span></span>
+        <span class="chip"><span class="chip-k">UPTIME</span><span class="chip-v" id="chip-uptime-val">0s</span></span>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+      <button class="tab is-active" type="button" id="tab-btn-traffic" role="tab" aria-selected="true" aria-controls="panel-traffic" data-tab="traffic"><span class="tab-num" aria-hidden="true">1</span> TRAFFIC</button>
+      <button class="tab" type="button" id="tab-btn-tunnels" role="tab" aria-selected="false" aria-controls="panel-tunnels" data-tab="tunnels"><span class="tab-num" aria-hidden="true">2</span> TUNNELS</button>
+      <button class="tab" type="button" id="tab-btn-rules" role="tab" aria-selected="false" aria-controls="panel-rules" data-tab="rules"><span class="tab-num" aria-hidden="true">3</span> RULES</button>
+      <button class="tab" type="button" id="tab-btn-system" role="tab" aria-selected="false" aria-controls="panel-system" data-tab="system"><span class="tab-num" aria-hidden="true">4</span> SYSTEM</button>
+    </nav>
+
+    <main class="main">
+      <div class="notice" id="notice" role="status" aria-live="polite" hidden>
+        <span class="notice-dot" aria-hidden="true"></span>
+        <span class="notice-text" id="notice-text"></span>
+        <button class="notice-x" id="notice-close" type="button" aria-label="Dismiss notice">×</button>
+      </div>
+
+      <section class="tab-panel is-active" id="panel-traffic" data-panel="traffic" role="tabpanel" aria-labelledby="tab-btn-traffic">
+        <div class="tiles">
+          <div class="tile tile-accent">
+            <div class="tile-l">REQUESTS</div>
+            <div class="tile-v" id="tile-requests">0</div>
+          </div>
+          <div class="tile">
+            <div class="tile-l">REQ/MIN</div>
+            <div class="tile-v" id="tile-rpm">0</div>
+          </div>
+          <div class="tile">
+            <div class="tile-l">BYTES IN</div>
+            <div class="tile-v" id="tile-bytes-in">0 B</div>
+          </div>
+          <div class="tile">
+            <div class="tile-l">BYTES OUT</div>
+            <div class="tile-v" id="tile-bytes-out">0 B</div>
+          </div>
+          <div class="tile">
+            <div class="tile-l">TUNNELS <span class="tile-hint">active/total</span></div>
+            <div class="tile-v"><span id="tile-tunnels">0</span><span class="tile-sep">/</span><span class="tile-total" id="tile-tunnels-total">0</span></div>
+          </div>
+          <div class="tile tile-warn">
+            <div class="tile-l">BLOCKED</div>
+            <div class="tile-v" id="tile-blocked">0</div>
+          </div>
+          <div class="tile tile-danger">
+            <div class="tile-l">ERRORS</div>
+            <div class="tile-v" id="tile-errors">0</div>
+          </div>
+        </div>
+
+        <div class="panel filter-bar">
+          <span class="filter-label">FILTER</span>
+          <input class="input filter-q" id="filter-q" type="text" placeholder="host or path substring" autocomplete="off" spellcheck="false" aria-label="Filter by host or path substring">
+          <select class="select filter-kind" id="filter-kind" aria-label="Filter by kind">
+            <option value="">ALL</option>
+            <option value="http">HTTP</option>
+            <option value="connect">CONNECT</option>
+          </select>
+          <select class="select filter-status" id="filter-status" aria-label="Filter by status">
+            <option value="">ALL</option>
+            <option value="2xx">2xx</option>
+            <option value="3xx">3xx</option>
+            <option value="4xx">4xx</option>
+            <option value="5xx">5xx</option>
+            <option value="blocked">BLOCKED</option>
+          </select>
+          <span class="filter-count" id="traffic-count">0 ROWS</span>
+        </div>
+
+        <div class="panel table-panel">
+          <div class="table-scroll">
+            <table class="tbl tbl-traffic" aria-label="Recent proxy requests">
+              <colgroup>
+                <col class="col-time">
+                <col class="col-kind">
+                <col class="col-method">
+                <col class="col-host">
+                <col class="col-path">
+                <col class="col-status">
+                <col class="col-ms">
+                <col class="col-bytes">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col">TIME</th>
+                  <th scope="col">KIND</th>
+                  <th scope="col">METHOD</th>
+                  <th scope="col">HOST</th>
+                  <th scope="col">PATH</th>
+                  <th scope="col" class="r">STATUS</th>
+                  <th scope="col" class="r">MS</th>
+                  <th scope="col" class="r">BYTES</th>
+                </tr>
+              </thead>
+              <tbody id="traffic-body"></tbody>
+            </table>
+            <div class="empty" id="traffic-empty" hidden>
+              <div class="empty-glyph" aria-hidden="true">∿</div>
+              <div class="empty-title" id="traffic-empty-title">NO TRAFFIC YET</div>
+              <p class="empty-hint" id="traffic-empty-default">Point a browser or curl at the proxy <span class="code" id="traffic-empty-proxy">http://—</span></p>
+              <p class="empty-hint dim" id="traffic-empty-curl-row"><span class="code" id="traffic-empty-curl">curl -x http://— http://example.com</span></p>
+              <p class="empty-hint" id="traffic-empty-filtered" hidden>No requests match the current filter — adjust or clear it.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="panel-tunnels" data-panel="tunnels" role="tabpanel" aria-labelledby="tab-btn-tunnels" hidden>
+        <div class="tiles tiles-2">
+          <div class="tile tile-accent">
+            <div class="tile-l">ACTIVE TUNNELS</div>
+            <div class="tile-v" id="tile-tun-active">0</div>
+          </div>
+          <div class="tile">
+            <div class="tile-l">TOTAL TUNNELS</div>
+            <div class="tile-v" id="tile-tun-total">0</div>
+          </div>
+        </div>
+
+        <div class="panel table-panel">
+          <div class="panel-head">
+            <h2>TUNNELS LIVE</h2>
+            <span class="panel-note" id="tunnels-count">0 OPEN</span>
+          </div>
+          <div class="table-scroll">
+            <table class="tbl tbl-tunnels" aria-label="Active CONNECT tunnels">
+              <colgroup>
+                <col class="tcol-host">
+                <col class="tcol-port">
+                <col class="tcol-since">
+                <col class="tcol-up">
+                <col class="tcol-down">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col">HOST</th>
+                  <th scope="col">PORT</th>
+                  <th scope="col">SINCE</th>
+                  <th scope="col" class="r">UP</th>
+                  <th scope="col" class="r">DOWN</th>
+                </tr>
+              </thead>
+              <tbody id="tunnels-body"></tbody>
+            </table>
+            <div class="empty" id="tunnels-empty" hidden>
+              <div class="empty-glyph" aria-hidden="true">⇄</div>
+              <div class="empty-title">NO ACTIVE TUNNELS</div>
+              <p class="empty-hint">CONNECT tunnels appear here while they are open; this table refreshes every second.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="panel-rules" data-panel="rules" role="tabpanel" aria-labelledby="tab-btn-rules" hidden>
+        <div class="rules-grid">
+          <div class="panel rules-panel">
+            <div class="panel-head">
+              <h2>BLOCK RULES</h2>
+              <span class="panel-note" id="rules-count">0 RULES</span>
+            </div>
+            <div class="inline-form rule-add">
+              <input class="input grow" id="rule-pattern" type="text" placeholder="pattern to block, e.g. *.doubleclick.net" autocomplete="off" spellcheck="false" aria-label="Block pattern">
+              <button class="btn btn-primary" id="btn-add-rule" type="button">ADD RULE</button>
+            </div>
+            <p class="panel-hint">Glob patterns match hostnames after lowercasing; <code class="code">*.doubleclick.net</code> matches subdomains only.</p>
+            <ul class="rule-rows" id="rules-list" aria-label="Blocked hosts"></ul>
+            <div class="empty empty-inline" id="rules-empty" hidden>
+              <div class="empty-title">NO BLOCKED HOSTS</div>
+              <p class="empty-hint">Add a pattern above to answer 403 for matching hosts.</p>
+            </div>
+          </div>
+
+          <div class="rules-side">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>USER-AGENT OVERRIDE</h2>
+                <span class="panel-note" id="ua-state">PASSTHROUGH</span>
+              </div>
+              <div class="inline-form">
+                <input class="input grow" id="ua-input" type="text" placeholder="empty = pass the browser's User-Agent through" autocomplete="off" spellcheck="false" aria-label="User-Agent override">
+                <button class="btn btn-primary" id="btn-save-ua" type="button">SAVE UA</button>
+              </div>
+              <p class="panel-hint">When set, forwarded requests carry this User-Agent instead of the client's.</p>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>PROXY CONTROL</h2>
+                <span class="panel-note is-running" id="pause-state">RUNNING</span>
+              </div>
+              <div class="control-row">
+                <button class="btn btn-warn" id="btn-pause" type="button">PAUSE PROXY</button>
+                <button class="btn btn-ghost" id="btn-pause-cancel" type="button" hidden>CANCEL</button>
+                <button class="btn btn-danger" id="btn-clear" type="button">CLEAR LOG</button>
+                <button class="btn btn-ghost" id="btn-clear-cancel" type="button" hidden>CANCEL</button>
+              </div>
+              <p class="panel-hint">Pause answers 503 to every proxied request. Clear log empties the in-memory event ring.</p>
+            </div>
+          </div>
+        </div>
+        <div class="panel settings-foot" id="rules-settings">loading settings location…</div>
+      </section>
+
+      <section class="tab-panel" id="panel-system" data-panel="system" role="tabpanel" aria-labelledby="tab-btn-system" hidden>
+        <div class="sys-grid">
+          <div class="panel">
+            <div class="panel-head">
+              <h2>SESSION</h2>
+              <span class="panel-note">READ-ONLY</span>
+            </div>
+            <dl class="kv">
+              <div class="kv-row"><dt>MODE</dt><dd id="sys-mode">—</dd></div>
+              <div class="kv-row"><dt>PROXY</dt><dd id="sys-proxy">—</dd></div>
+              <div class="kv-row"><dt>DASHBOARD</dt><dd id="sys-dashboard">—</dd></div>
+              <div class="kv-row"><dt>SETTINGS</dt><dd id="sys-settings">—</dd></div>
+              <div class="kv-row"><dt>VERSION</dt><dd id="sys-version">—</dd></div>
+              <div class="kv-row"><dt>STREAM</dt><dd class="stream-val is-offline" id="sys-stream">OFFLINE</dd></div>
+            </dl>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>WHAT GROXY RECORDS</h2>
+            </div>
+            <div class="panel-body">
+              <p class="note">HTTPS bodies are never decrypted; the log stores host, path without query string, status, timing and byte counts; headers and query strings are never recorded.</p>
+              <ul class="bullets">
+                <li>CONNECT tunnels are logged as a single event when they close, with byte totals only.</li>
+                <li>Blocked requests record the host and a 403 status — never the payload.</li>
+                <li>Telemetry lives in memory and disappears when Groxy stops.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <span class="chip chip-stream is-offline" id="chip-stream"><span class="stream-dot" aria-hidden="true"></span><span id="chip-stream-text">STREAM OFFLINE</span></span>
+      <span class="foot-meta">fetch + ReadableStream · loopback only</span>
+      <span class="keyhint">1-4 tabs · r refresh</span>
+    </footer>
+  </div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
