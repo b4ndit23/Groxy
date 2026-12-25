@@ -15,11 +15,14 @@
   const CONFIRM_REVERT_MS = 4000;
   const NOTICE_HIDE_MS = 10000;
   const STREAM_BACKOFF_MS = [1000, 2000, 5000];
+  const UA_CUSTOM = '__custom__';
 
   const state = {
     session: null,
     stats: null,
     rules: { blocked_hosts: [], user_agent: '', paused: false },
+    uaPresets: [],
+    uaPresetSig: null,
     tunnels: [],
     events: [],
     eventIds: new Set(),
@@ -86,6 +89,7 @@
     btnAddRule: grab('btn-add-rule'),
     rulesList: grab('rules-list'),
     rulesEmpty: grab('rules-empty'),
+    uaPreset: grab('ua-preset'),
     uaInput: grab('ua-input'),
     btnSaveUa: grab('btn-save-ua'),
     uaState: grab('ua-state'),
@@ -622,6 +626,48 @@
 
   /* ---------- rules, confirms, actions ---------- */
 
+  function normalizeUaPresets(raw) {
+    const out = [];
+    for (const it of raw) {
+      if (!it || typeof it !== 'object') continue;
+      const label = asString(it.label);
+      const value = asString(it.value);
+      if (label && value) out.push({ label: label, value: value });
+    }
+    return out;
+  }
+
+  function syncUaPresetOptions() {
+    const sig = state.uaPresets.map((p) => p.label + '\u0000' + p.value).join('\u0001');
+    if (sig === state.uaPresetSig) return;
+    state.uaPresetSig = sig;
+    clearNode($.uaPreset);
+    const addOpt = (value, label) => {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = label;
+      $.uaPreset.appendChild(opt);
+    };
+    addOpt('', 'Passthrough — browser User-Agent');
+    for (const p of state.uaPresets) addOpt(p.value, p.label);
+    addOpt(UA_CUSTOM, 'Custom…');
+  }
+
+  function renderUaControl() {
+    syncUaPresetOptions();
+    const ua = state.rules.user_agent;
+    const match = ua ? state.uaPresets.find((p) => p.value === ua) : null;
+    const isCustom = !!ua && !match;
+    const want = ua === '' ? '' : (match ? match.value : UA_CUSTOM);
+    if (document.activeElement !== $.uaPreset) {
+      $.uaPreset.value = want;
+    }
+    $.uaInput.hidden = !isCustom;
+    if (isCustom && document.activeElement !== $.uaInput) {
+      $.uaInput.value = ua;
+    }
+  }
+
   function applyRules(raw) {
     const r = raw && typeof raw === 'object' ? raw : {};
     const hosts = Array.isArray(r.blocked_hosts) ? r.blocked_hosts : [];
@@ -630,6 +676,11 @@
       user_agent: asString(r.user_agent),
       paused: r.paused === true,
     };
+    // Action results carry only the policy state; keep the preset catalogue
+    // already fetched by GET /api/rules unless the payload refreshes it.
+    if (Array.isArray(r.ua_presets)) {
+      state.uaPresets = normalizeUaPresets(r.ua_presets);
+    }
     renderRules();
   }
 
@@ -653,9 +704,7 @@
     $.pauseState.className = 'panel-note ' + (r.paused ? 'is-paused' : 'is-running');
     $.uaState.textContent = r.user_agent ? 'OVERRIDE SET' : 'PASSTHROUGH';
     $.uaState.className = 'panel-note ' + (r.user_agent ? 'is-set' : '');
-    if (document.activeElement !== $.uaInput) {
-      $.uaInput.value = r.user_agent;
-    }
+    renderUaControl();
 
     const hosts = r.blocked_hosts;
     $.rulesCount.textContent = hosts.length + (hosts.length === 1 ? ' RULE' : ' RULES');
@@ -732,6 +781,8 @@
 
     $.btnAddRule.disabled = busy;
     $.btnSaveUa.disabled = busy;
+    $.uaPreset.disabled = busy;
+    $.uaInput.disabled = busy;
 
     const rows = $.rulesList.querySelectorAll('.rule-row');
     for (const row of rows) {
@@ -845,10 +896,34 @@
     }
   }
 
+  function onUaPresetChange() {
+    const custom = $.uaPreset.value === UA_CUSTOM;
+    $.uaInput.hidden = !custom;
+    if (custom) {
+      if (!$.uaInput.value) $.uaInput.value = state.rules.user_agent || '';
+      $.uaInput.focus();
+    }
+  }
+
   async function submitSaveUa() {
     if (state.busy.action) return;
-    const ok = await runAction({ action: 'settings.ua', user_agent: $.uaInput.value });
-    if (!ok) $.uaInput.focus();
+    const sel = $.uaPreset.value;
+    let ua;
+    if (sel === UA_CUSTOM) {
+      ua = $.uaInput.value.trim();
+      if (!ua) {
+        notice('type a custom user-agent or pick Passthrough', 'err');
+        $.uaInput.focus();
+        return;
+      }
+    } else {
+      // '' means passthrough; any other value is the chosen preset string.
+      ua = sel;
+    }
+    const ok = await runAction({ action: 'settings.ua', user_agent: ua });
+    if (!ok) {
+      if (sel === UA_CUSTOM) $.uaInput.focus(); else $.uaPreset.focus();
+    }
   }
 
   function onPauseClick() {
@@ -1164,6 +1239,7 @@
     $.rulePattern.addEventListener('keydown', onEnter(submitAddRule));
 
     $.btnSaveUa.addEventListener('click', submitSaveUa);
+    $.uaPreset.addEventListener('change', onUaPresetChange);
     $.uaInput.addEventListener('keydown', onEnter(submitSaveUa));
 
     $.btnPause.addEventListener('click', onPauseClick);

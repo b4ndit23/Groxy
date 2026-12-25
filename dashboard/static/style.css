@@ -1151,6 +1151,11 @@ body::after {
   min-width: 0;
 }
 
+.ua-custom {
+  width: calc(100% - 24px);
+  margin: 0 12px 8px;
+}
+
 .rule-rows {
   flex: 1;
   min-height: 0;

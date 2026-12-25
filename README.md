@@ -46,7 +46,7 @@ By default Groxy starts a small dashboard on `http://127.0.0.1:8081/` (one port 
 
 - **TRAFFIC** — live request log streamed over SSE: time, kind, method, host, path, status, duration, bytes. Filter by host/path, kind or status class.
 - **TUNNELS** — active `CONNECT` tunnels with live byte counters.
-- **RULES** — block host patterns (`*.doubleclick.net`-style globs), a `User-Agent` override, pause/resume the proxy, clear the log.
+- **RULES** — block host patterns (`*.doubleclick.net`-style globs), a User-Agent override, pause/resume the proxy, clear the log. The UA picker offers the 13 browser presets the old Groxy rotated (plus Custom… and Passthrough).
 - **SYSTEM** — read-only view of the running config.
 
 What the dashboard sees: HTTPS bodies are never decrypted; the log stores host, path without the query string, status, timing and byte counts — headers and query strings are never recorded.
@@ -54,6 +54,19 @@ What the dashboard sees: HTTPS bodies are never decrypted; the log stores host, 
 Security model: binds `127.0.0.1` only, refuses foreign `Host`/`Origin` headers, and every API call needs a per-process random token injected into the served page (another local page cannot read it). Settings (block rules, UA override, paused flag) persist in `settings.json`, written atomically with mode `0600`.
 
 Disable with `-dashboard ""`, move it with `-dashboard 127.0.0.1:8082`, keep settings in memory with `-settings off`.
+
+## Run as a service
+
+`scripts/systemd/groxy.service` is a systemd **user** unit that runs `~/.local/bin/groxy` with the default flags, starts at login and restarts on failure. Install the binary and the unit, then enable it:
+
+```bash
+go build -o ~/.local/bin/groxy .
+install -Dm0644 scripts/systemd/groxy.service ~/.config/systemd/user/groxy.service
+systemctl --user daemon-reload
+systemctl --user enable --now groxy
+```
+
+Check it: `systemctl --user status groxy`, `journalctl --user -u groxy -f`. Restart after rebuilding the binary with `systemctl --user restart groxy`.
 
 ## What Groxy does not do
 
@@ -70,6 +83,7 @@ Disable with `-dashboard ""`, move it with `-dashboard 127.0.0.1:8082`, keep set
 - `policy/` — runtime settings (block rules, UA override, pause), atomic JSON persistence
 - `dashboard/` — localhost dashboard server and its embedded HTML/CSS/JS UI
 - `servers/` — listener and graceful shutdown
+- `scripts/systemd/groxy.service` — systemd user unit for running it as a service
 
 ## Tests
 

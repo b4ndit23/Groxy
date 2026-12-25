@@ -1,0 +1,13 @@
+[Unit]
+Description=Groxy loopback forward proxy + dashboard (127.0.0.1:8080 / 127.0.0.1:8081)
+Documentation=file:///home/b0llull0s/Hermes/shared/git/Groxy/README.md
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/groxy
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

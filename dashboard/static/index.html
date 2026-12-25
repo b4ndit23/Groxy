@@ -201,10 +201,11 @@
                 <span class="panel-note" id="ua-state">PASSTHROUGH</span>
               </div>
               <div class="inline-form">
-                <input class="input grow" id="ua-input" type="text" placeholder="empty = pass the browser's User-Agent through" autocomplete="off" spellcheck="false" aria-label="User-Agent override">
+                <select class="select grow" id="ua-preset" autocomplete="off" aria-label="User-Agent preset"></select>
                 <button class="btn btn-primary" id="btn-save-ua" type="button">SAVE UA</button>
               </div>
-              <p class="panel-hint">When set, forwarded requests carry this User-Agent instead of the client's.</p>
+              <input class="input ua-custom" id="ua-input" type="text" placeholder="Custom User-Agent string" autocomplete="off" spellcheck="false" aria-label="Custom User-Agent override" hidden>
+              <p class="panel-hint">Pick a preset (or Custom… and paste one) then SAVE UA. Passthrough sends the browser's own User-Agent.</p>
             </div>
 
             <div class="panel">

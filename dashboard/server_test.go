@@ -732,6 +732,38 @@ func TestRulesShape(t *testing.T) {
 	}
 }
 
+func TestRulesIncludesUAPresets(t *testing.T) {
+	env := newTestEnv(t)
+	rec := env.request(http.MethodGet, "/api/rules", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	envl := decodeEnvelope(t, rec)
+	if !envl.OK {
+		t.Fatalf("envelope ok = false: %s", rec.Body.String())
+	}
+	var payload struct {
+		UAPresets []policy.UserAgentPreset `json:"ua_presets"`
+	}
+	if err := json.Unmarshal(envl.Result, &payload); err != nil {
+		t.Fatalf("decode rules result: %v", err)
+	}
+	want := policy.UserAgentPresets()
+	if len(payload.UAPresets) != len(want) || len(payload.UAPresets) != 13 {
+		t.Fatalf("ua_presets len = %d, want %d", len(payload.UAPresets), len(want))
+	}
+	for i, p := range payload.UAPresets {
+		if p.Label != want[i].Label || p.Value != want[i].Value {
+			t.Errorf("ua_presets[%d] = %+v, want %+v", i, p, want[i])
+		}
+	}
+	// The additive key must not break clients decoding policy.State directly.
+	var state policy.State
+	if err := json.Unmarshal(envl.Result, &state); err != nil {
+		t.Fatalf("decode rules result as policy.State: %v", err)
+	}
+}
+
 func decodeState(t *testing.T, envl apiEnvelope) policy.State {
 	t.Helper()
 	if !envl.OK {

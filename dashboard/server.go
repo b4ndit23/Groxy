@@ -307,7 +307,10 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request, path string) {
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
-		writeJSONResult(w, s.cfg.Policy.Snapshot())
+		writeJSONResult(w, rulesResponse{
+			State:     s.cfg.Policy.Snapshot(),
+			UAPresets: policy.UserAgentPresets(),
+		})
 	case "/api/action":
 		if !requireMethod(w, r, http.MethodPost) {
 			return
@@ -372,6 +375,13 @@ func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
 		events = []telemetry.Event{}
 	}
 	writeJSONResult(w, map[string]any{"items": events})
+}
+
+// rulesResponse is the /api/rules payload: the policy state plus the
+// User-Agent preset catalogue the dashboard picker offers.
+type rulesResponse struct {
+	policy.State
+	UAPresets []policy.UserAgentPreset `json:"ua_presets"`
 }
 
 type actionRequest struct {
