@@ -2,157 +2,145 @@ package logger
 
 import (
 	"fmt"
-	"log"
+	"io"
 	"net/http"
-	"os"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 )
+
+type Level int
 
 const (
-	LevelInfo    = "INFO"
-	LevelWarning = "WARNING"
-	LevelError   = "ERROR"
-	LevelDebug   = "DEBUG"
+	LevelDebug Level = iota
+	LevelInfo
+	LevelWarn
+	LevelError
 )
 
-var (
-	LogFile *os.File
-	mu      sync.Mutex 
-)
-
-func Init() {
-	var err error
-	LogFile, err = os.OpenFile("proxy.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		log.Fatalf("Failed to open log file: %v", err)
-	}
-	
-	log.SetOutput(LogFile)
+var levelNames = [...]string{
+	LevelDebug: "DEBUG",
+	LevelInfo:  "INFO",
+	LevelWarn:  "WARN",
+	LevelError: "ERROR",
 }
 
-func logWithLevel(level, format string, v ...interface{}) {
-	mu.Lock()
-	defer mu.Unlock()
-	
-	msg := fmt.Sprintf(format, v...)
-	log.Printf("[%s] %s", level, msg)
-}
-
-func Info(format string, v ...interface{}) {
-	logWithLevel(LevelInfo, format, v...)
-}
-
-func Warning(format string, v ...interface{}) {
-	logWithLevel(LevelWarning, format, v...)
-}
-
-func Error(format string, v ...interface{}) {
-	logWithLevel(LevelError, format, v...)
-}
-
-func Debug(format string, v ...interface{}) {
-	logWithLevel(LevelDebug, format, v...)
-}
-
-func LogRequest(req *http.Request) {
-	mu.Lock()
-	defer mu.Unlock()
-	
-	log.Printf("[INFO] Request: %s %s", req.Method, req.URL.String())
-	for name, values := range req.Header {
-		for _, value := range values {
-			log.Printf("[DEBUG] Header: %s: %s", name, value)
-		}
+// ParseLevel accepts debug, info, warn, warning and error, case-insensitive.
+func ParseLevel(s string) (Level, error) {
+	switch strings.ToLower(s) {
+	case "debug":
+		return LevelDebug, nil
+	case "info":
+		return LevelInfo, nil
+	case "warn", "warning":
+		return LevelWarn, nil
+	case "error":
+		return LevelError, nil
+	default:
+		return 0, fmt.Errorf("unknown log level %q", s)
 	}
 }
 
-func LogResponse(res *http.Response) {
-	mu.Lock()
-	defer mu.Unlock()
-	
-	log.Printf("[INFO] Response: %s", res.Status)
-	for name, values := range res.Header {
-		for _, value := range values {
-			log.Printf("[DEBUG] Header: %s: %s", name, value)
-		}
+type Logger struct {
+	w   io.Writer
+	min Level
+
+	mu sync.Mutex
+}
+
+func New(w io.Writer, min Level) *Logger {
+	if w == nil {
+		w = io.Discard
 	}
+	return &Logger{w: w, min: min}
 }
 
-func ServerEvent(eventType, details string) {
-	Info("%s: %s", eventType, details)
+func (l *Logger) enabled(level Level) bool {
+	return l != nil && level >= l.min
 }
 
-func RequestError(w http.ResponseWriter, status int, message string, err error) {
-	if err != nil {
-		Error("%s: %v", message, err)
-	} else {
-		Error("%s", message)
+// write emits lines as complete log entries (timestamp + level prefix), holding
+// the mutex for the whole batch so entries from concurrent callers never mix.
+func (l *Logger) write(level Level, lines []string) {
+	prefix := time.Now().Format(time.RFC3339) + " [" + levelNames[level] + "] "
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString(prefix)
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
-	
-	if w != nil {
-		http.Error(w, message, status)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, _ = io.WriteString(l.w, b.String())
+}
+
+func (l *Logger) logf(level Level, format string, args ...any) {
+	if !l.enabled(level) {
+		return
 	}
+	l.write(level, []string{fmt.Sprintf(format, args...)})
 }
 
-// --- Backward compatibility functions ---
+func (l *Logger) Debugf(format string, args ...any) { l.logf(LevelDebug, format, args...) }
+func (l *Logger) Infof(format string, args ...any)  { l.logf(LevelInfo, format, args...) }
+func (l *Logger) Warnf(format string, args ...any)  { l.logf(LevelWarn, format, args...) }
+func (l *Logger) Errorf(format string, args ...any) { l.logf(LevelError, format, args...) }
 
-func LogHTTPServerStart(port string) {
-	Info("Starting HTTP server on port %s", port)
+// RedactHeader returns "[redacted]" for Authorization, Proxy-Authorization,
+// Cookie and Set-Cookie (case-insensitive); otherwise value.
+func RedactHeader(name, value string) string {
+	switch strings.ToLower(name) {
+	case "authorization", "proxy-authorization", "cookie", "set-cookie":
+		return "[redacted]"
+	}
+	return value
 }
 
-func LogHTTPSServerStart(port string) {
-	Info("Starting HTTPS server on port %s", port)
+// headerLines renders one "header: NAME: VALUE" line per header name, sorted.
+func headerLines(h http.Header) []string {
+	names := make([]string, 0, len(h))
+	for name := range h {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		value := RedactHeader(name, strings.Join(h[name], ", "))
+		lines = append(lines, "header: "+name+": "+value)
+	}
+	return lines
 }
 
-func LogServerError(err error) {
-	Error("Server error: %v", err)
+// LogRequest logs at DEBUG: request line + headers, sensitive values redacted, sorted names.
+func (l *Logger) LogRequest(r *http.Request) {
+	if !l.enabled(LevelDebug) || r == nil {
+		return
+	}
+	url := ""
+	if r.URL != nil {
+		url = r.URL.String()
+	}
+	lines := make([]string, 0, 1+len(r.Header))
+	lines = append(lines, "request: "+r.Method+" "+url)
+	lines = append(lines, headerLines(r.Header)...)
+	l.write(LevelDebug, lines)
 }
 
-func LogServerShutdown(serverType string) {
-	Info("%s server shutting down", serverType)
-}
-
-func LogServerShutdownComplete(serverType string) {
-	Info("%s server shutdown complete", serverType)
-}
-
-func LogGracefulShutdownStarted() {
-	Info("Graceful shutdown initiated")
-}
-
-func LogGracefulShutdownComplete() {
-	Info("Graceful shutdown completed")
-}
-
-func LogCertificateError(err error) {
-	Error("Certificate error: %v", err)
-}
-
-func LogCertificateRotation() {
-	Info("TLS certificate rotated")
-}
-
-func LogTransparentProxyHandlerUnableToDetermineDestinationHost(w http.ResponseWriter) {
-	RequestError(w, http.StatusBadRequest, "Unable to determine target host", nil)
-}
-
-func LogTransparentProxyHandlerFailedToParseTargetURL(w http.ResponseWriter, err error) {
-	RequestError(w, http.StatusInternalServerError, "Failed to parse target URL", err)
-}
-
-func LogCustomHeaderError(customHeader string) {
-	Warning("Invalid custom header format: %s", customHeader)
-}
-
-func LogRequestTimeout(r *http.Request) {
-	Warning("Request timeout or cancelled: %s %s", r.Method, r.URL.String())
-}
-
-func LogContextCancelled(reason string) {
-	Warning("Context cancelled: %s", reason)
-}
-
-func KeepServerRunning() {
-	Info("Proxy server is running")
-	select {}
+// LogResponse logs at DEBUG: status + headers, sensitive values redacted, sorted names.
+func (l *Logger) LogResponse(res *http.Response) {
+	if !l.enabled(LevelDebug) || res == nil {
+		return
+	}
+	status := res.Status
+	if status == "" {
+		status = strconv.Itoa(res.StatusCode)
+	}
+	lines := make([]string, 0, 1+len(res.Header))
+	lines = append(lines, "response: "+status)
+	lines = append(lines, headerLines(res.Header)...)
+	l.write(LevelDebug, lines)
 }

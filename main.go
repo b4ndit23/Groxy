@@ -7,143 +7,108 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"Groxy/auth"
 	"Groxy/logger"
 	"Groxy/proxy"
 	"Groxy/servers"
-	"Groxy/tls"
-	"Groxy/auth"
-	cryptotls "crypto/tls"
-)
-
-var (
-	targetURLStr    string
-	transparent     bool
-	customHeader    string
-	enableHTTP      bool
-	enableHTTPS     bool
-	workers         int
-	queueSize       int
-	timeout         int
-	enableObfuscation bool
-	enableRedirection bool
 )
 
 func main() {
-	flag.StringVar(&targetURLStr, "t", "", "Target URL for target-specific mode (e.g., http://10.10.10.80)")
-	flag.BoolVar(&transparent, "transparent", false, "Run in transparent mode")
-	flag.StringVar(&customHeader, "H", "", "Add a custom header (e.g., \"X-Request-ID: 12345\")")
-	flag.BoolVar(&enableHTTP, "http", false, "Enable the HTTP server")
-	flag.BoolVar(&enableHTTPS, "https", false, "Enable the HTTPS server")
-	flag.IntVar(&workers, "workers", 0, "Number of worker goroutines to use (0 disables worker pool)")
-	flag.IntVar(&queueSize, "queue-size", 100, "Size of the job queue for worker pool")
-	flag.IntVar(&timeout, "timeout", 30, "Timeout for requests in seconds")
-	flag.BoolVar(&enableObfuscation, "obfuscate", false, "Enable strong traffic obfuscation")
-	flag.BoolVar(&enableRedirection, "redirect", false, "Enable HTTP to HTTPS redirection")
+	listen := flag.String("listen", "127.0.0.1:8080", "Address to listen on (host:port)")
+	targetStr := flag.String("t", "", "Reverse-proxy target URL (empty = forward proxy mode)")
+	timeout := flag.Duration("timeout", 30*time.Second, "Upstream response header timeout")
+	customHeader := flag.String("H", "", `Custom header added to outgoing requests ("Name: value")`)
+	authMethod := flag.String("auth-method", "none", "Authentication method: none|token|basic")
+	authTokens := flag.String("auth-tokens", "", "Comma-separated bearer tokens (token auth)")
+	authUsername := flag.String("auth-username", "", "Username (basic auth)")
+	authPassword := flag.String("auth-password", "", "Password (basic auth)")
+	logLevel := flag.String("log-level", "info", "Log level: debug|info|warn|error")
 	flag.Parse()
 
-	logger.Init()
-	defer logger.LogFile.Close()
-
-	if !transparent && targetURLStr == "" {
-		fmt.Println("Error: You must specify either -t <target> or --transparent")
-		flag.Usage()
+	lvl, err := logger.ParseLevel(*logLevel)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "groxy: %v\n", err)
 		os.Exit(1)
 	}
+	lg := logger.New(os.Stderr, lvl)
 
-	if transparent && targetURLStr != "" {
-		fmt.Println("Error: You cannot specify both -t <target> and --transparent")
-		flag.Usage()
-		os.Exit(1)
+	authn, err := auth.New(auth.Config{
+		Method:   *authMethod,
+		Tokens:   splitTokens(*authTokens),
+		Username: *authUsername,
+		Password: *authPassword,
+	})
+	if err != nil {
+		fatal(err)
 	}
 
-	if !enableHTTP && !enableHTTPS {
-		fmt.Println("Error: You must specify either -http or -https to enable the server")
-		flag.Usage()
-		os.Exit(1)
-	}
-
-	if enableRedirection && !enableHTTPS {
-		fmt.Println("Error: You must enable HTTPS (-https) when redirection (-redirect) is enabled")
-		flag.Usage()
-		os.Exit(1)
-	}
-
-	authModule := auth.InitAuthFromFlags()
-	tlsConfig := tls.NewConfig("certs/server-cert.pem", "certs/server-key.pem")
-	tlsManager := tls.NewManager(tlsConfig)
-
-	tlsManager.OnRotation = func(cert *cryptotls.Certificate) {
-		fmt.Println("Certificate rotated successfully")
-	}
-	tlsManager.OnError = func(err error) {
-		fmt.Printf("Certificate rotation error: %v\n", err)
-	}
-
-	var targetURL *url.URL
-	if !transparent {
-		var err error
-		targetURL, err = url.Parse(targetURLStr)
-		if err != nil || targetURL.Scheme == "" || targetURL.Host == "" {
-			fmt.Println("Failed to parse target URL: Invalid URL format")
-			os.Exit(1)
+	var target *url.URL
+	if *targetStr != "" {
+		target, err = url.Parse(*targetStr)
+		if err != nil {
+			fatal(fmt.Errorf("invalid target URL %q: %v", *targetStr, err))
+		}
+		if (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
+			fatal(fmt.Errorf("invalid target URL %q: require http or https scheme and host", *targetStr))
 		}
 	}
 
-	proxyHandler := proxy.NewProxy(targetURL, tlsConfig, customHeader, enableObfuscation)
-	proxyHandler.SetAuthModule(authModule)	
-	proxyHandler.SetTimeout(time.Duration(timeout) * time.Second)
-	
-	if workers > 0 {
-		fmt.Printf("Enabling worker pool with %d workers and queue size of %d\n", workers, queueSize)
-		proxyHandler.EnableWorkerPool(workers, queueSize)
+	p, err := proxy.New(proxy.Config{
+		Target:       target,
+		Timeout:      *timeout,
+		Logger:       lg,
+		Auth:         authn,
+		CustomHeader: *customHeader,
+		ListenAddr:   *listen,
+	})
+	if err != nil {
+		fatal(err)
 	}
 
-	server := servers.NewServer(
-		proxyHandler.Handler(),
-		tlsManager,
-		"certs/server-cert.pem",
-		"certs/server-key.pem",
-		"8080",
-		"8443",
-	)
-	server.SetRedirection(enableRedirection)
-
-	if enableHTTP {
-		if err := server.StartHTTP(); err != nil {
-			fmt.Printf("Failed to start HTTP server: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println("HTTP server is running on port 8080")
+	srv := servers.New(*listen, p.Handler())
+	if err := srv.Start(); err != nil {
+		fatal(err)
 	}
-	if enableHTTPS {
-		if err := server.StartHTTPS(); err != nil {
-			fmt.Printf("Failed to start HTTPS server: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println("HTTPS server is running on port 8443")
+	if target != nil {
+		lg.Infof("groxy listening on %s (reverse proxy -> %s)", srv.Addr(), target.String())
+	} else {
+		lg.Infof("groxy listening on %s (forward proxy: HTTP + CONNECT)", srv.Addr())
 	}
 
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-	sig := <-sigChan
-	fmt.Printf("Received signal %v, shutting down gracefully...\n", sig)
+	select {
+	case sig := <-sigCh:
+		lg.Infof("received signal %v, shutting down", sig)
+	case err := <-srv.Err():
+		lg.Errorf("server error: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
-	if workers > 0 {
-		proxyHandler.StopWorkerPool()
+	if err := srv.Shutdown(ctx); err != nil {
+		lg.Errorf("server shutdown error: %v", err)
 	}
+	p.Close()
+	lg.Infof("groxy stopped")
+}
 
-	proxyHandler.Shutdown()
+func fatal(err error) {
+	fmt.Fprintf(os.Stderr, "groxy: %v\n", err)
+	os.Exit(1)
+}
 
-	if err := server.Shutdown(ctx); err != nil {
-		fmt.Printf("Server shutdown error: %v\n", err)
+func splitTokens(s string) []string {
+	var tokens []string
+	for _, part := range strings.Split(s, ",") {
+		if tok := strings.TrimSpace(part); tok != "" {
+			tokens = append(tokens, tok)
+		}
 	}
-
-	fmt.Println("Server shutdown complete")
+	return tokens
 }
