@@ -764,6 +764,19 @@ func TestConnectTunnelLiveAndClose(t *testing.T) {
 	if views[0].ID == 0 || views[0].StartedAt.IsZero() {
 		t.Errorf("tunnel view = %+v, want id and start time", views[0])
 	}
+	// The traffic row is recorded when the tunnel opens, not when it closes,
+	// so active browsing shows up in TRAFFIC while the tunnel is still live.
+	waitFor(t, "live connect event while tunnel is open", func() bool {
+		return len(tel.Requests(telemetry.Filter{Kind: "connect"})) == 1
+	})
+	liveEvents := tel.Requests(telemetry.Filter{Kind: "connect"})
+	if len(liveEvents) != 1 {
+		t.Fatalf("live connect events = %d, want 1", len(liveEvents))
+	}
+	liveEv := liveEvents[0]
+	if liveEv.Status != http.StatusOK || liveEv.TunnelID != views[0].ID || liveEv.Host != backendHost {
+		t.Errorf("live event = %+v, want open 200 row for %q linked to tunnel %d", liveEv, backendHost, views[0].ID)
+	}
 	stats := tel.Snapshot()
 	if stats.TunnelsActive != 1 || stats.TunnelsTotal != 1 {
 		t.Errorf("tunnels active/total = %d/%d, want 1/1", stats.TunnelsActive, stats.TunnelsTotal)
@@ -780,6 +793,9 @@ func TestConnectTunnelLiveAndClose(t *testing.T) {
 	ev := events[0]
 	if ev.Status != http.StatusOK || ev.Host != backendHost || ev.Path != "" {
 		t.Errorf("event = %+v, want 200 host %q empty path", ev, backendHost)
+	}
+	if ev.ID != liveEv.ID {
+		t.Errorf("closed event ID = %d, want live row %d updated in place", ev.ID, liveEv.ID)
 	}
 	if ev.BytesIn < 0 || ev.BytesOut < 0 {
 		t.Errorf("bytes_in/out = %d/%d, want non-negative", ev.BytesIn, ev.BytesOut)

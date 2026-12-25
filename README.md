@@ -44,12 +44,12 @@ Auth fails closed: an unknown method or missing credentials abort startup instea
 
 By default Groxy starts a small dashboard on `http://127.0.0.1:8081/` (one port above the proxy). Open it in a browser:
 
-- **TRAFFIC** — live request log streamed over SSE: time, kind, method, host, path, status, duration, bytes. Filter by host/path, kind or status class.
-- **TUNNELS** — active `CONNECT` tunnels with live byte counters.
+- **TRAFFIC** — live request log streamed over the event feed: time, kind (HTTP or HTTPS), method, host, path, status, duration, bytes. HTTPS rows are blind `CONNECT` tunnels — host, bytes and time only, PATH shows `encrypted`; each tunnel gets its row the moment it opens, the HOST cell is tagged `LIVE` while the tunnel is open (its age and bytes refresh every 2 s), and the row is finalized when it closes. Tiles split bytes into **DOWNLOADED ↓** (delivered to the browser) and **UPLOADED ↑** (sent by the browser) and include the live bytes of open tunnels, so both keep moving during a stream. Filter by host/path, kind or status class. The proxy only logs what actually reaches it: a page served from the browser cache sends nothing, and revisiting a host inside an already-open HTTPS tunnel reuses that tunnel's single row — neither is distinguishable without decrypting TLS.
+- **TUNNELS** — HTTPS tunnels: currently open ones with live download rate, open time, sent and received totals. Below them **RECENT HTTPS TRANSFERS** lists HTTPS transfers biggest-download-first (start time, duration, downloaded, average speed); open tunnels are marked LIVE and keep counting up — a video shows up as a fast RATE while playing and a large row that is still growing.
 - **RULES** — block host patterns (`*.doubleclick.net`-style globs), a User-Agent override, pause/resume the proxy, clear the log. The UA picker offers the 13 browser presets the old Groxy rotated (plus Custom… and Passthrough).
 - **SYSTEM** — read-only view of the running config.
 
-What the dashboard sees: HTTPS bodies are never decrypted; the log stores host, path without the query string, status, timing and byte counts — headers and query strings are never recorded.
+What the dashboard sees: HTTPS bodies are never decrypted — for HTTPS you get the host, byte counts and how long the connection stayed open, never the URL, headers, cookies or content. Plain HTTP shows the path (without query string), status and timing. Neither headers nor query strings are recorded.
 
 Security model: binds `127.0.0.1` only, refuses foreign `Host`/`Origin` headers, and every API call needs a per-process random token injected into the served page (another local page cannot read it). Settings (block rules, UA override, paused flag) persist in `settings.json`, written atomically with mode `0600`.
 

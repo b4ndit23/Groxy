@@ -62,9 +62,14 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	var tw *telemetry.Tunnel
 	defer func() {
 		if tw != nil {
+			// The row was recorded when the tunnel opened; finalize it in
+			// place (same ID) so dashboards refresh it instead of duplicating.
 			up, down := tw.Bytes()
 			ev.BytesIn, ev.BytesOut = up, down
+			ev.DurationMs = time.Since(start).Milliseconds()
+			p.cfg.Telemetry.FinalizeEvent(ev)
 			p.cfg.Telemetry.TunnelClose(tw.ID)
+			return
 		}
 		ev.Host = host
 		ev.Status = status
@@ -138,6 +143,16 @@ func (p *Proxy) serveConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	status = http.StatusOK
 	tw = p.cfg.Telemetry.TunnelOpen(host, port)
+	if tw != nil {
+		// Record the row as soon as the tunnel opens: browsers hold HTTPS
+		// tunnels open for minutes and reuse them, so logging only at close
+		// makes active browsing look invisible in TRAFFIC.
+		ev.Host = host
+		ev.Status = status
+		ev.TunnelID = tw.ID
+		ev.Time = start
+		ev.ID = p.record(ev)
+	}
 
 	toUpstream := make(chan int64, 1)
 	toClient := make(chan int64, 1)

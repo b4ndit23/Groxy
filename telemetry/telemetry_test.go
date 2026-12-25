@@ -992,6 +992,136 @@ func TestConcurrentAccess(t *testing.T) {
 	}
 }
 
+func TestFinalizeEventUpdatesTunnelRowInPlace(t *testing.T) {
+	base := time.Date(2026, time.May, 6, 7, 8, 9, 0, time.UTC)
+	clk := newFakeClock(base)
+	c := NewWithClock(16, clk.Now)
+	ch, cancel := c.Subscribe()
+	defer cancel()
+
+	tw := c.TunnelOpen("video.example", "443")
+	open := Event{Kind: "connect", Method: "CONNECT", Host: "video.example", Status: 200, TunnelID: tw.ID, Time: base}
+	open.ID = c.Record(open)
+	if open.ID == 0 {
+		t.Fatal("open event ID = 0")
+	}
+	if first := <-ch; first.ID != open.ID || first.BytesOut != 0 || first.TunnelID != tw.ID {
+		t.Fatalf("open broadcast = %+v, want id %d with zero bytes and tunnel_id %d", first, open.ID, tw.ID)
+	}
+
+	final := open
+	final.BytesIn, final.BytesOut, final.DurationMs = 120, 9000, 4000
+	got := c.FinalizeEvent(final)
+	if got.ID != open.ID {
+		t.Fatalf("finalized ID = %d, want %d (same row)", got.ID, open.ID)
+	}
+	update := <-ch
+	if update.ID != open.ID || update.BytesOut != 9000 || update.DurationMs != 4000 {
+		t.Errorf("final broadcast = %+v, want same id %d with final bytes/duration", update, open.ID)
+	}
+	c.TunnelClose(tw.ID)
+
+	events := c.Requests(Filter{Kind: "connect"})
+	if len(events) != 1 {
+		t.Fatalf("connect events = %d, want 1 (no duplicate on close)", len(events))
+	}
+	if ev := events[0]; ev.ID != open.ID || ev.BytesIn != 120 || ev.BytesOut != 9000 || ev.DurationMs != 4000 || ev.TunnelID != tw.ID {
+		t.Errorf("finalized row = %+v, want id %d bytes 120/9000 dur 4000", ev, open.ID)
+	}
+	st := c.Snapshot()
+	if st.RequestsTotal != 1 || st.BytesIn != 120 || st.BytesOut != 9000 {
+		t.Errorf("stats after finalize = total %d bytes %d/%d, want 1 and 120/9000", st.RequestsTotal, st.BytesIn, st.BytesOut)
+	}
+}
+
+func TestRequestsOverlaysLiveTunnelBytes(t *testing.T) {
+	base := time.Date(2026, time.May, 6, 7, 8, 9, 0, time.UTC)
+	clk := newFakeClock(base)
+	c := NewWithClock(16, clk.Now)
+
+	tw := c.TunnelOpen("video.example", "443")
+	ev := Event{Kind: "connect", Method: "CONNECT", Host: "video.example", Status: 200, TunnelID: tw.ID}
+	ev.ID = c.Record(ev)
+	tw.AddUp(50)
+	tw.AddDown(4096)
+	clk.Advance(2 * time.Second)
+
+	got := c.Requests(Filter{Kind: "connect"})
+	if len(got) != 1 {
+		t.Fatalf("connect events = %d, want 1", len(got))
+	}
+	if got[0].BytesIn != 50 || got[0].BytesOut != 4096 || got[0].DurationMs != 2000 {
+		t.Errorf("live row = %+v, want bytes 50/4096 and duration 2000ms", got[0])
+	}
+	if got[0].TunnelID != tw.ID {
+		t.Errorf("live row tunnel_id = %d, want %d", got[0].TunnelID, tw.ID)
+	}
+
+	// Once finalized the row keeps the final bytes after the tunnel is gone.
+	final := got[0]
+	final.BytesIn, final.BytesOut, final.DurationMs = 50, 4096, 2000
+	if f := c.FinalizeEvent(final); f.ID != ev.ID {
+		t.Fatalf("finalized ID = %d, want %d", f.ID, ev.ID)
+	}
+	c.TunnelClose(tw.ID)
+	got = c.Requests(Filter{Kind: "connect"})
+	if len(got) != 1 || got[0].BytesOut != 4096 || got[0].DurationMs != 2000 {
+		t.Errorf("after close = %+v, want finalized row kept", got)
+	}
+}
+
+func TestFinalizeEventAfterRingEvictionRecordsFresh(t *testing.T) {
+	base := time.Date(2026, time.May, 6, 7, 8, 9, 0, time.UTC)
+	c := NewWithClock(1, func() time.Time { return base })
+
+	tw := c.TunnelOpen("video.example", "443")
+	open := Event{Kind: "connect", Method: "CONNECT", Host: "video.example", Status: 200, TunnelID: tw.ID}
+	open.ID = c.Record(open)
+	// Capacity-1 ring: the next event evicts the open row while the tunnel lives.
+	c.Record(Event{Kind: "http", Method: "GET", Host: "other.example", Path: "/", Status: 200})
+
+	final := open
+	final.BytesIn, final.BytesOut, final.DurationMs = 10, 20, 30
+	got := c.FinalizeEvent(final)
+	if got.ID == 0 || got.ID == open.ID {
+		t.Fatalf("fresh ID = %d (old %d), want a new non-zero id", got.ID, open.ID)
+	}
+	c.TunnelClose(tw.ID)
+	connect := c.Requests(Filter{Kind: "connect"})
+	if len(connect) != 1 || connect[0].ID != got.ID || connect[0].BytesOut != 20 {
+		t.Fatalf("connect rows = %+v, want the fresh finalized row", connect)
+	}
+}
+
+func TestNilCollectorFinalizeEvent(t *testing.T) {
+	var c *Collector
+	in := Event{ID: 7, Kind: "connect", Host: "h.example", BytesOut: 5}
+	if got := c.FinalizeEvent(in); got.ID != 7 || got.BytesOut != 5 {
+		t.Errorf("nil FinalizeEvent = %+v, want unchanged", got)
+	}
+}
+
+func TestSnapshotCountsLiveTunnelBytes(t *testing.T) {
+	c := New(8)
+	tw := c.TunnelOpen("video.example", "443")
+	tw.AddUp(100)
+	tw.AddDown(200)
+
+	// An open tunnel's live bytes show up in the headline totals immediately.
+	st := c.Snapshot()
+	if st.BytesIn != 100 || st.BytesOut != 200 {
+		t.Fatalf("live snapshot bytes = %d/%d, want 100/200", st.BytesIn, st.BytesOut)
+	}
+
+	// Once finalized and closed, the totals stay the same (no double count).
+	c.Record(Event{Kind: "connect", Host: "video.example", Status: 200, BytesIn: 100, BytesOut: 200})
+	c.TunnelClose(tw.ID)
+	st = c.Snapshot()
+	if st.BytesIn != 100 || st.BytesOut != 200 || st.TunnelsActive != 0 {
+		t.Errorf("final snapshot = bytes %d/%d active %d, want 100/200 active 0", st.BytesIn, st.BytesOut, st.TunnelsActive)
+	}
+}
+
 func idsOf(events []Event) []uint64 {
 	ids := make([]uint64, len(events))
 	for i, ev := range events {

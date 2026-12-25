@@ -27,7 +27,9 @@ const (
 	maxLimit         = 1000
 )
 
-// Event describes one finished request or tunnel.
+// Event describes one request or one CONNECT tunnel. A tunnel gets its row
+// when it opens (TunnelID links it to the active tunnel) and the row is
+// finalized in place, same ID, when the tunnel closes.
 type Event struct {
 	ID         uint64    `json:"id"`
 	Time       time.Time `json:"time"`
@@ -40,6 +42,7 @@ type Event struct {
 	BytesIn    int64     `json:"bytes_in"`
 	BytesOut   int64     `json:"bytes_out"`
 	Blocked    bool      `json:"blocked,omitempty"`
+	TunnelID   uint64    `json:"tunnel_id,omitempty"` // CONNECT rows: id of the tunnel while it is open
 }
 
 // HostCount is the number of recorded events for one host.
@@ -155,7 +158,51 @@ func (c *Collector) Record(ev Event) uint64 {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.storeLocked(ev, now).ID
+}
 
+// FinalizeEvent completes an event that was recorded while its CONNECT tunnel
+// was still open. When the row is still in the ring it is replaced in place,
+// keeping its ID and position, and re-broadcast to subscribers so a live
+// dashboard refreshes the row instead of appending a duplicate; byte totals
+// are adjusted by the delta. When the original row has since left the ring
+// (wrapped or Cleared) final is recorded as a fresh event so the traffic is
+// never lost. Nil-safe.
+func (c *Collector) FinalizeEvent(final Event) Event {
+	if c == nil {
+		return final
+	}
+	now := c.now()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if final.ID != 0 {
+		for i := range c.events {
+			old := c.events[i]
+			if old.ID != final.ID {
+				continue
+			}
+			c.bytesIn += final.BytesIn - old.BytesIn
+			c.bytesOut += final.BytesOut - old.BytesOut
+			if final.Blocked && !old.Blocked {
+				c.blockedTotal++
+			}
+			if old.Status < 500 && final.Status >= 500 {
+				c.errorsTotal++
+			}
+			c.events[i] = final
+			c.broadcastLocked(final)
+			return final
+		}
+	}
+	final.ID = 0
+	return c.storeLocked(final, now)
+}
+
+// storeLocked assigns the next ID, writes the ring and updates counters, the
+// rate window and subscribers. c.mu must be held; it returns the stored event.
+func (c *Collector) storeLocked(ev Event, now time.Time) Event {
 	c.nextID++
 	ev.ID = c.nextID
 
@@ -182,13 +229,17 @@ func (c *Collector) Record(ev Event) uint64 {
 	c.window = append(c.window, ev.Time)
 	c.pruneWindowLocked(now)
 
+	c.broadcastLocked(ev)
+	return ev
+}
+
+func (c *Collector) broadcastLocked(ev Event) {
 	for ch := range c.subscribers {
 		select {
 		case ch <- ev:
 		default: // slow subscriber: drop rather than block the proxy
 		}
 	}
-	return ev.ID
 }
 
 // ClearEvents empties the ring and reports how many events it held. Counters,
@@ -223,6 +274,7 @@ func (c *Collector) Requests(f Filter) []Event {
 		return []Event{}
 	}
 	hostNeedle := strings.ToLower(f.Host)
+	now := c.now()
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -235,6 +287,16 @@ func (c *Collector) Requests(f Filter) []Event {
 	for i := 0; i < c.size && len(out) < limit; i++ {
 		idx := (c.next - 1 - i + c.cap) % c.cap
 		ev := c.events[idx]
+		// A tunnel's row is written when the tunnel opens; while it is still
+		// active, overlay its live byte counts and age so polling clients see
+		// the transfer growing instead of a zeroed row.
+		if ev.TunnelID != 0 {
+			if t, ok := c.tunnels[ev.TunnelID]; ok {
+				up, down := t.Bytes()
+				ev.BytesIn, ev.BytesOut = up, down
+				ev.DurationMs = now.Sub(t.startedAt).Milliseconds()
+			}
+		}
 		if matches(f, hostNeedle, ev) {
 			out = append(out, ev)
 		}
@@ -253,6 +315,16 @@ func (c *Collector) Snapshot() Stats {
 	defer c.mu.Unlock()
 	c.pruneWindowLocked(now)
 
+	// Tunnels still open have not been finalized into the counters yet; add
+	// their live bytes so the DOWNLOADED/UPLOADED tiles move while a transfer
+	// runs instead of sitting frozen until the tunnel closes.
+	bytesIn, bytesOut := c.bytesIn, c.bytesOut
+	for _, t := range c.tunnels {
+		up, down := t.Bytes()
+		bytesIn += up
+		bytesOut += down
+	}
+
 	uptime := int64(now.Sub(c.start) / time.Second)
 	if uptime < 0 {
 		uptime = 0 // a backwards clock must not render as a negative uptime
@@ -262,8 +334,8 @@ func (c *Collector) Snapshot() Stats {
 		UptimeS:        uptime,
 		RequestsTotal:  c.requestsTotal,
 		RequestsPerMin: len(c.window),
-		BytesIn:        c.bytesIn,
-		BytesOut:       c.bytesOut,
+		BytesIn:        bytesIn,
+		BytesOut:       bytesOut,
 		BlockedTotal:   c.blockedTotal,
 		ErrorsTotal:    c.errorsTotal,
 		Inflight:       int(c.inflight.Load()),

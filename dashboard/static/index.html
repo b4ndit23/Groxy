@@ -50,13 +50,13 @@
             <div class="tile-l">REQ/MIN</div>
             <div class="tile-v" id="tile-rpm">0</div>
           </div>
-          <div class="tile">
-            <div class="tile-l">BYTES IN</div>
-            <div class="tile-v" id="tile-bytes-in">0 B</div>
-          </div>
-          <div class="tile">
-            <div class="tile-l">BYTES OUT</div>
+          <div class="tile" title="Bytes delivered to the browser (downloads)">
+            <div class="tile-l">DOWNLOADED ↓</div>
             <div class="tile-v" id="tile-bytes-out">0 B</div>
+          </div>
+          <div class="tile" title="Bytes sent by the browser (uploads)">
+            <div class="tile-l">UPLOADED ↑</div>
+            <div class="tile-v" id="tile-bytes-in">0 B</div>
           </div>
           <div class="tile">
             <div class="tile-l">TUNNELS <span class="tile-hint">active/total</span></div>
@@ -78,7 +78,7 @@
           <select class="select filter-kind" id="filter-kind" aria-label="Filter by kind">
             <option value="">ALL</option>
             <option value="http">HTTP</option>
-            <option value="connect">CONNECT</option>
+            <option value="connect">HTTPS</option>
           </select>
           <select class="select filter-status" id="filter-status" aria-label="Filter by status">
             <option value="">ALL</option>
@@ -90,6 +90,8 @@
           </select>
           <span class="filter-count" id="traffic-count">0 ROWS</span>
         </div>
+
+        <p class="legend">HTTP = URL and status visible · HTTPS = blind tunnel: host, bytes and time only · a tunnel gets its row when it opens (LIVE while it runs) and is finalized when it closes</p>
 
         <div class="panel table-panel">
           <div class="table-scroll">
@@ -107,13 +109,13 @@
               <thead>
                 <tr>
                   <th scope="col">TIME</th>
-                  <th scope="col">KIND</th>
-                  <th scope="col">METHOD</th>
+                  <th scope="col" title="HTTPS: blind tunnel — host and bytes only · HTTP: URL and status visible">KIND</th>
+                  <th scope="col" title="CONNECT opens an HTTPS tunnel — the browser does TLS end-to-end through it">METHOD</th>
                   <th scope="col">HOST</th>
-                  <th scope="col">PATH</th>
+                  <th scope="col" title="HTTPS tunnels have no visible path — the connection is encrypted end-to-end">PATH</th>
                   <th scope="col" class="r">STATUS</th>
-                  <th scope="col" class="r">MS</th>
-                  <th scope="col" class="r">BYTES</th>
+                  <th scope="col" class="r" title="Time to last byte (HTTP) or tunnel lifetime (HTTPS)">MS</th>
+                  <th scope="col" class="r" title="Bytes delivered to the browser (download)">BYTES</th>
                 </tr>
               </thead>
               <tbody id="traffic-body"></tbody>
@@ -141,17 +143,20 @@
           </div>
         </div>
 
+        <p class="legend">A tunnel is one HTTPS connection the browser opened through the proxy. The proxy sees host, port, bytes and open time — never the URL or content. Video and large downloads show up here as a fast download RATE.</p>
+
         <div class="panel table-panel">
           <div class="panel-head">
             <h2>TUNNELS LIVE</h2>
             <span class="panel-note" id="tunnels-count">0 OPEN</span>
           </div>
           <div class="table-scroll">
-            <table class="tbl tbl-tunnels" aria-label="Active CONNECT tunnels">
+            <table class="tbl tbl-tunnels" aria-label="Active HTTPS tunnels">
               <colgroup>
                 <col class="tcol-host">
                 <col class="tcol-port">
-                <col class="tcol-since">
+                <col class="tcol-age">
+                <col class="tcol-rate">
                 <col class="tcol-up">
                 <col class="tcol-down">
               </colgroup>
@@ -159,9 +164,10 @@
                 <tr>
                   <th scope="col">HOST</th>
                   <th scope="col">PORT</th>
-                  <th scope="col">SINCE</th>
-                  <th scope="col" class="r">UP</th>
-                  <th scope="col" class="r">DOWN</th>
+                  <th scope="col" class="r" title="How long this tunnel has been open">OPEN FOR</th>
+                  <th scope="col" class="r" title="Download speed right now — bytes delivered to the browser per second">RATE</th>
+                  <th scope="col" class="r" title="Bytes sent by the browser (upload)">SENT ↑</th>
+                  <th scope="col" class="r" title="Bytes delivered to the browser (download)">RECEIVED ↓</th>
                 </tr>
               </thead>
               <tbody id="tunnels-body"></tbody>
@@ -169,7 +175,40 @@
             <div class="empty" id="tunnels-empty" hidden>
               <div class="empty-glyph" aria-hidden="true">⇄</div>
               <div class="empty-title">NO ACTIVE TUNNELS</div>
-              <p class="empty-hint">CONNECT tunnels appear here while they are open; this table refreshes every second.</p>
+              <p class="empty-hint">A tunnel is one HTTPS connection. Open tunnels show up here with a live download rate; each one is also a KIND = HTTPS row in TRAFFIC from the moment it opens until it closes, and appears in RECENT HTTPS TRANSFERS below.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel table-panel">
+          <div class="panel-head">
+            <h2>RECENT HTTPS TRANSFERS</h2>
+            <span class="panel-note" id="recent-count">0 SHOWN</span>
+          </div>
+          <p class="panel-hint">Biggest HTTPS transfers first — open tunnels are marked LIVE and keep counting up. A playing video ends up as a large row here; the proxy never sees the URL or the content.</p>
+          <div class="table-scroll">
+            <table class="tbl tbl-recent" aria-label="Recent HTTPS tunnels">
+              <colgroup>
+                <col class="rcol-closed">
+                <col class="rcol-host">
+                <col class="rcol-dur">
+                <col class="rcol-down">
+                <col class="rcol-speed">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col" title="When the tunnel opened">STARTED</th>
+                  <th scope="col">HOST</th>
+                  <th scope="col" class="r" title="How long the tunnel stayed open">DURATION</th>
+                  <th scope="col" class="r" title="Bytes delivered to the browser">DOWNLOADED</th>
+                  <th scope="col" class="r" title="Downloaded divided by tunnel lifetime">AVG SPEED</th>
+                </tr>
+              </thead>
+              <tbody id="recent-body"></tbody>
+            </table>
+            <div class="empty empty-inline" id="recent-empty" hidden>
+              <div class="empty-title">NO HTTPS TRANSFERS YET</div>
+              <p class="empty-hint">HTTPS tunnels appear here with size and average speed.</p>
             </div>
           </div>
         </div>
@@ -239,7 +278,7 @@
               <div class="kv-row"><dt>DASHBOARD</dt><dd id="sys-dashboard">—</dd></div>
               <div class="kv-row"><dt>SETTINGS</dt><dd id="sys-settings">—</dd></div>
               <div class="kv-row"><dt>VERSION</dt><dd id="sys-version">—</dd></div>
-              <div class="kv-row"><dt>STREAM</dt><dd class="stream-val is-offline" id="sys-stream">OFFLINE</dd></div>
+              <div class="kv-row"><dt>LIVE FEED</dt><dd class="stream-val is-offline" id="sys-stream">OFFLINE</dd></div>
             </dl>
           </div>
           <div class="panel">
@@ -247,9 +286,10 @@
               <h2>WHAT GROXY RECORDS</h2>
             </div>
             <div class="panel-body">
-              <p class="note">HTTPS bodies are never decrypted; the log stores host, path without query string, status, timing and byte counts; headers and query strings are never recorded.</p>
+              <p class="note">HTTPS is never decrypted: you see the host, byte counts and how long the connection stayed open — never the URL, headers, cookies or content. Plain HTTP shows the path (without query string), status and timing.</p>
               <ul class="bullets">
-                <li>CONNECT tunnels are logged as a single event when they close, with byte totals only.</li>
+                <li>An HTTPS tunnel is logged as a single event when it closes, with byte totals only.</li>
+                <li>DOWNLOADED counts bytes delivered to the browser; UPLOADED counts bytes the browser sent.</li>
                 <li>Blocked requests record the host and a 403 status — never the payload.</li>
                 <li>Telemetry lives in memory and disappears when Groxy stops.</li>
               </ul>
@@ -260,7 +300,7 @@
     </main>
 
     <footer class="statusbar">
-      <span class="chip chip-stream is-offline" id="chip-stream"><span class="stream-dot" aria-hidden="true"></span><span id="chip-stream-text">STREAM OFFLINE</span></span>
+      <span class="chip chip-stream is-offline" id="chip-stream" title="Live dashboard event feed (not a media stream)"><span class="stream-dot" aria-hidden="true"></span><span id="chip-stream-text">FEED OFFLINE</span></span>
       <span class="foot-meta">fetch + ReadableStream · loopback only</span>
       <span class="keyhint">1-4 tabs · r refresh</span>
     </footer>

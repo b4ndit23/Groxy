@@ -497,6 +497,19 @@ body::after {
   color: var(--muted);
 }
 
+.table-panel .panel-hint {
+  padding-top: 8px;
+}
+
+.legend {
+  flex: none;
+  margin: -4px 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+}
+
 .panel-body {
   padding: 12px;
 }
@@ -907,6 +920,11 @@ body::after {
   color: var(--muted);
 }
 
+.tbl td.c-path.is-enc {
+  font-style: italic;
+  color: #5c646e;
+}
+
 .tbl td.c-status {
   text-align: right;
   font-weight: 700;
@@ -953,25 +971,64 @@ body::after {
   width: 110px;
 }
 
-.tbl-tunnels .tcol-since {
-  width: 110px;
+.tbl-tunnels .tcol-age {
+  width: 96px;
+}
+
+.tbl-tunnels .tcol-rate {
+  width: 104px;
 }
 
 .tbl-tunnels .tcol-up {
-  width: 120px;
+  width: 110px;
 }
 
 .tbl-tunnels .tcol-down {
-  width: 120px;
+  width: 110px;
 }
 
 .tbl td.c-port,
-.tbl td.c-since {
+.tbl td.c-age,
+.tbl td.c-rate,
+.tbl td.c-dur,
+.tbl td.c-speed,
+.tbl td.c-closed {
   font-variant-numeric: tabular-nums;
 }
 
-.tbl td.c-since {
+.tbl td.c-age,
+.tbl td.c-dur,
+.tbl td.c-closed {
   color: var(--muted);
+}
+
+.tbl-tunnels td.c-rate {
+  color: var(--muted);
+}
+
+.tbl-tunnels td.c-rate.is-busy {
+  color: var(--mint);
+  text-shadow: 0 0 10px rgba(125, 255, 207, 0.35);
+}
+
+.tbl-recent .rcol-closed {
+  width: 84px;
+}
+
+.tbl-recent .rcol-host {
+  width: auto;
+}
+
+.tbl-recent .rcol-dur {
+  width: 96px;
+}
+
+.tbl-recent .rcol-down {
+  width: 110px;
+}
+
+.tbl-recent .rcol-speed {
+  width: 110px;
 }
 
 .req-row {
@@ -996,6 +1053,27 @@ body::after {
 
 .tun-row:hover {
   background: var(--hover);
+}
+
+.recent-row {
+  background: var(--panel);
+}
+
+.recent-row:nth-child(even) {
+  background: var(--panel-2);
+}
+
+.recent-row:hover {
+  background: var(--hover);
+}
+
+.recent-row.is-large td:first-child {
+  box-shadow: inset 2px 0 0 var(--orange);
+}
+
+.recent-row.is-large td.c-down {
+  color: var(--orange);
+  font-weight: 700;
 }
 
 .tun-row td.c-host {
@@ -1069,6 +1147,12 @@ body::after {
   background: var(--orange-soft);
   border-color: var(--edge-soft-orange);
   color: var(--orange);
+}
+
+.tag-live {
+  background: var(--mint-soft);
+  border-color: var(--edge-soft-mint);
+  color: var(--mint);
 }
 
 /* ---------- empty states ---------- */

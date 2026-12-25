@@ -9,6 +9,9 @@
   const KEY_TO_TAB = { 1: 'traffic', 2: 'tunnels', 3: 'rules', 4: 'system' };
   const MAX_ROWS = 500;
   const REQUEST_LIMIT = 300;
+  const RECENT_LIMIT = 12;
+  const RECENT_FETCH_ROWS = 100;
+  const LARGE_TRANSFER_BYTES = 5 * 1024 * 1024;
   const POLL_STATS_MS = 2000;
   const POLL_TUNNELS_MS = 1000;
   const FILTER_DEBOUNCE_MS = 250;
@@ -24,6 +27,10 @@
     uaPresets: [],
     uaPresetSig: null,
     tunnels: [],
+    tunnelSamples: new Map(),
+    tunnelRates: new Map(),
+    recent: [],
+    activeTunnelIds: new Set(),
     events: [],
     eventIds: new Set(),
     tab: 'traffic',
@@ -83,6 +90,9 @@
     tunnelsBody: grab('tunnels-body'),
     tunnelsEmpty: grab('tunnels-empty'),
     tunnelsCount: grab('tunnels-count'),
+    recentBody: grab('recent-body'),
+    recentEmpty: grab('recent-empty'),
+    recentCount: grab('recent-count'),
 
     rulesCount: grab('rules-count'),
     rulePattern: grab('rule-pattern'),
@@ -399,6 +409,7 @@
       bytes_in: asNumber(raw.bytes_in, 0),
       bytes_out: asNumber(raw.bytes_out, 0),
       blocked: raw.blocked === true,
+      tunnel_id: asNumber(raw.tunnel_id, 0),
     };
   }
 
@@ -436,8 +447,12 @@
     kindTd.className = 'c-kind';
     const tag = document.createElement('span');
     const kind = ev.kind || 'http';
-    tag.className = 'tag ' + (kind === 'connect' ? 'tag-orange' : 'tag-accent');
-    tag.textContent = kind.toUpperCase();
+    const isHttps = kind === 'connect';
+    tag.className = 'tag ' + (isHttps ? 'tag-orange' : 'tag-accent');
+    tag.textContent = isHttps ? 'HTTPS' : 'HTTP';
+    tag.title = isHttps
+      ? 'HTTPS tunnel — encrypted end-to-end: host, bytes and time only'
+      : 'Plain HTTP request — URL and status visible';
     kindTd.appendChild(tag);
     tr.appendChild(kindTd);
 
@@ -445,10 +460,24 @@
 
     const hostTd = cell('c-host', ev.host || '—');
     if (ev.host) hostTd.title = ev.host;
+    if (ev.tunnel_id > 0 && state.activeTunnelIds.has(asString(ev.tunnel_id))) {
+      const liveTag = document.createElement('span');
+      liveTag.className = 'tag tag-live';
+      liveTag.textContent = 'LIVE';
+      liveTag.title = 'tunnel still open — age and bytes keep counting up';
+      hostTd.appendChild(document.createTextNode(' '));
+      hostTd.appendChild(liveTag);
+    }
     tr.appendChild(hostTd);
 
-    const pathTd = cell('c-path', ev.path || '—');
-    if (ev.path) pathTd.title = ev.path;
+    let pathTd;
+    if (isHttps) {
+      pathTd = cell('c-path is-enc', 'encrypted');
+      pathTd.title = 'HTTPS tunnel — the path is encrypted end-to-end and never seen by the proxy';
+    } else {
+      pathTd = cell('c-path', ev.path || '—');
+      if (ev.path) pathTd.title = ev.path;
+    }
     tr.appendChild(pathTd);
 
     const statusTd = cell('c-status', fmtStatus(ev));
@@ -563,10 +592,22 @@
   function onLiveEvent(raw) {
     const ev = normalizeEvent(raw);
     if (!ev) return;
+    if (state.eventIds.has(ev.id)) {
+      // Same id = the server finalized an open tunnel row in place (bytes and
+      // duration just became final). Swap the stored event and re-render so
+      // the row updates instead of duplicating or being ignored.
+      if (ev.tunnel_id > 0) state.activeTunnelIds.delete(asString(ev.tunnel_id));
+      const idx = state.events.findIndex((e) => e.id === ev.id);
+      if (idx !== -1) {
+        state.events[idx] = ev;
+        renderFeed();
+      }
+      return;
+    }
     if (!matchesFilter(ev)) return;
-    if (state.eventIds.has(ev.id)) return;
 
     state.eventIds.add(ev.id);
+    if (ev.tunnel_id > 0) state.activeTunnelIds.add(asString(ev.tunnel_id));
     state.events.unshift(ev);
     if (state.events.length > MAX_ROWS) {
       state.events.length = MAX_ROWS;
@@ -583,10 +624,18 @@
 
   /* ---------- tunnels ---------- */
 
+  function fmtOpenFor(startedAt) {
+    const d = new Date(asString(startedAt));
+    if (Number.isNaN(d.getTime())) return '—';
+    return fmtUptime((Date.now() - d.getTime()) / 1000);
+  }
+
   function renderTunnels() {
     const body = $.tunnelsBody;
     clearNode(body);
-    const list = Array.isArray(state.tunnels) ? state.tunnels : [];
+    const rawList = Array.isArray(state.tunnels) ? state.tunnels : [];
+    const list = rawList.slice().sort((a, b) =>
+      asNumber(b && b.bytes_down, 0) - asNumber(a && a.bytes_down, 0));
     const frag = document.createDocumentFragment();
     for (const raw of list) {
       const t = raw && typeof raw === 'object' ? raw : {};
@@ -599,7 +648,17 @@
       tr.appendChild(hostTd);
 
       tr.appendChild(cell('c-port', asString(t.port) || '—'));
-      tr.appendChild(cell('c-since', fmtTime(t.started_at)));
+
+      const ageTd = cell('c-age num', fmtOpenFor(t.started_at));
+      ageTd.title = 'open since ' + fmtTime(t.started_at);
+      tr.appendChild(ageTd);
+
+      const rate = state.tunnelRates.get(asString(t.id));
+      const rateTd = cell('c-rate num' + (rate && rate.down > 0 ? ' is-busy' : ''),
+        rate ? humanBytes(rate.down) + '/s' : '—');
+      if (rate) rateTd.title = 'download ' + humanBytes(rate.down) + '/s · upload ' + humanBytes(rate.up) + '/s';
+      tr.appendChild(rateTd);
+
       tr.appendChild(cell('c-up num', humanBytes(t.bytes_up)));
       tr.appendChild(cell('c-down num', humanBytes(t.bytes_down)));
       frag.appendChild(tr);
@@ -609,18 +668,113 @@
     $.tunnelsCount.textContent = list.length + ' OPEN';
   }
 
+  function renderRecent() {
+    const body = $.recentBody;
+    clearNode(body);
+    const list = Array.isArray(state.recent) ? state.recent : [];
+    const activeIds = new Set();
+    for (const t of (Array.isArray(state.tunnels) ? state.tunnels : [])) {
+      if (t && typeof t === 'object' && t.id !== undefined) activeIds.add(asString(t.id));
+    }
+    const frag = document.createDocumentFragment();
+    for (const ev of list) {
+      const isLive = ev.tunnel_id > 0 && activeIds.has(asString(ev.tunnel_id));
+      const tr = document.createElement('tr');
+      tr.className = 'recent-row' + (ev.bytes_out >= LARGE_TRANSFER_BYTES ? ' is-large' : '') +
+        (isLive ? ' is-live' : '');
+      tr.appendChild(cell('c-closed', fmtTime(ev.time)));
+      const hostTd = cell('c-host', ev.host || '—');
+      if (ev.host) hostTd.title = ev.host;
+      if (isLive) {
+        const liveTag = document.createElement('span');
+        liveTag.className = 'tag tag-live';
+        liveTag.textContent = 'LIVE';
+        liveTag.title = 'tunnel still open — bytes and speed keep counting up';
+        hostTd.appendChild(document.createTextNode(' '));
+        hostTd.appendChild(liveTag);
+      }
+      tr.appendChild(hostTd);
+      tr.appendChild(cell('c-dur num', fmtUptime(ev.duration_ms / 1000)));
+      tr.appendChild(cell('c-down num', humanBytes(ev.bytes_out)));
+      const speed = ev.duration_ms > 0 ? ev.bytes_out / (ev.duration_ms / 1000) : 0;
+      tr.appendChild(cell('c-speed num', speed > 0 ? humanBytes(speed) + '/s' : '—'));
+      frag.appendChild(tr);
+    }
+    body.appendChild(frag);
+    $.recentEmpty.hidden = list.length > 0;
+    $.recentCount.textContent = list.length > 0 ? list.length + ' BIGGEST' : '0 SHOWN';
+  }
+
   async function refreshTunnels() {
     if (state.busy.tunnels) return;
     state.busy.tunnels = true;
     try {
-      const result = await api('/api/tunnels');
-      const active = result && Array.isArray(result.active) ? result.active : [];
+      const results = await Promise.all([
+        api('/api/tunnels'),
+        api('/api/requests?kind=connect&limit=' + RECENT_FETCH_ROWS),
+      ]);
+      const tunnelRes = results[0];
+      const recentRes = results[1];
+      const active = tunnelRes && Array.isArray(tunnelRes.active) ? tunnelRes.active : [];
+      const now = performance.now();
+      const rates = new Map();
+      const live = new Set();
+      for (const raw of active) {
+        if (!raw || typeof raw !== 'object') continue;
+        const id = asString(raw.id);
+        live.add(id);
+        const down = asNumber(raw.bytes_down, 0);
+        const up = asNumber(raw.bytes_up, 0);
+        const prev = state.tunnelSamples.get(id);
+        if (prev) {
+          const dt = (now - prev.at) / 1000;
+          if (dt > 0) {
+            rates.set(id, {
+              down: Math.max(0, (down - prev.down) / dt),
+              up: Math.max(0, (up - prev.up) / dt),
+            });
+          }
+        }
+        state.tunnelSamples.set(id, { down: down, up: up, at: now });
+      }
+      for (const id of Array.from(state.tunnelSamples.keys())) {
+        if (!live.has(id)) state.tunnelSamples.delete(id);
+      }
+      state.tunnelRates = rates;
+      state.activeTunnelIds = live;
       state.tunnels = active;
+
+      const rawItems = recentRes && Array.isArray(recentRes.items) ? recentRes.items : [];
+      const recent = [];
+      for (const raw of rawItems) {
+        const ev = normalizeEvent(raw);
+        if (ev && ev.kind === 'connect') recent.push(ev);
+      }
+      recent.sort((a, b) => b.bytes_out - a.bytes_out);
+      state.recent = recent.slice(0, RECENT_LIMIT);
+
       renderTunnels();
+      renderRecent();
     } catch (err) {
       reportError('tunnels', err);
     } finally {
       state.busy.tunnels = false;
+    }
+  }
+
+  // Light refresh of just the id set: lets the TRAFFIC tab tag rows whose
+  // tunnel is still open without pulling the whole tunnels panel payload.
+  async function refreshActiveTunnels() {
+    try {
+      const result = await api('/api/tunnels');
+      const active = result && Array.isArray(result.active) ? result.active : [];
+      const ids = new Set();
+      for (const t of active) {
+        if (t && typeof t === 'object' && t.id !== undefined) ids.add(asString(t.id));
+      }
+      state.activeTunnelIds = ids;
+    } catch (err) {
+      // keep the previous set; the next poll retries
     }
   }
 
@@ -954,7 +1108,7 @@
   function refreshTab(name) {
     if (name === 'traffic') {
       refreshStats();
-      refreshRequests();
+      refreshActiveTunnels().then(() => refreshRequests());
     } else if (name === 'tunnels') {
       refreshStats();
       refreshTunnels();
@@ -987,7 +1141,13 @@
   }
 
   function tickStats() {
-    if (!document.hidden) refreshStats();
+    if (document.hidden) return;
+    refreshStats();
+    // Open CONNECT rows are recorded when the tunnel opens; resync while the
+    // traffic tab is visible so their byte/age columns keep counting up.
+    if (state.tab === 'traffic') {
+      refreshActiveTunnels().then(() => refreshRequests({ merge: true }));
+    }
   }
 
   function tickTunnels() {
@@ -1006,7 +1166,7 @@
   function setStreamPhase(phase) {
     const p = phase === 'live' || phase === 'reconnecting' ? phase : 'offline';
     state.stream.phase = p;
-    const labels = { live: 'STREAM LIVE', reconnecting: 'STREAM RECONNECTING', offline: 'STREAM OFFLINE' };
+    const labels = { live: 'FEED LIVE', reconnecting: 'FEED RECONNECTING', offline: 'FEED OFFLINE' };
     const short = { live: 'LIVE', reconnecting: 'RECONNECTING', offline: 'OFFLINE' };
     $.chipStreamText.textContent = labels[p];
     $.chipStream.className = 'chip chip-stream is-' + p;

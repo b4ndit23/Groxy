@@ -162,12 +162,13 @@ func (s *statusWriter) statusCode() int {
 
 func (s *statusWriter) bytesWritten() int64 { return s.bytes }
 
-// record stores one telemetry event; it is a no-op when recording is disabled.
-func (p *Proxy) record(ev telemetry.Event) {
+// record stores one telemetry event and returns its assigned ID (0 when
+// recording is disabled); a no-op otherwise.
+func (p *Proxy) record(ev telemetry.Event) uint64 {
 	if p.cfg.Telemetry == nil {
-		return
+		return 0
 	}
-	p.cfg.Telemetry.Record(ev)
+	return p.cfg.Telemetry.Record(ev)
 }
 
 // eventHost reduces an authority or URL host to a lowercase hostname without a
