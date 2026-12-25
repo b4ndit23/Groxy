@@ -1,0 +1,5 @@
+# build output
+/groxy
+
+# logs written when -log-file is added back
+*.log

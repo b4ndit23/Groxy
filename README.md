@@ -1,93 +1,66 @@
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/J3J41UVIX7)
 # Groxy
-- Groxy is a powerful and customizable `HTTP/HTTPS` proxy written in `Go`. It is designed to handle both transparent and target-specific proxying, with support for various authentication methods, custom headers, `User-Agent` rotation, `TLS` certificate management, dynamic certificate rotation traffic obfuscation, and worker pools for handling concurrent requests.
-- Groxy is designed to be flexible, allowing you to configure it for different use cases, such as load balancing, traffic monitoring, or secure tunneling.
-## Features
-- `Transparent Proxy Mode`: Automatically forwards requests to the destination host without requiring explicit configuration.
-- `Target-Specific Proxy Mode`: Directs traffic to a specific target URL.
-- `Custom Headers`: Add custom headers to outgoing requests.
-- `TLS Support`: Built-in support for `HTTPS` with dynamic certificate generation and rotation.
-- `Request/Response Modification`: Modify incoming responses and outgoing requests on the fly.
-- `Logging`: Provides detailed logging for requests, responses, and server events, with support for different log levels (`INFO`, `WARNING`, `ERROR`, `DEBUG`).
-- `Certificate Management`: Automatically generate and rotate TLS certificates for secure communication.
-- `User-Agent Rotation`: Rotate `User-Agent` strings to mimic different browsers or devices.
-- `HTTP/HTTPS Proxy`: Supports both `HTTP` and `HTTPS` traffic with automatic redirection from `HTTP` to `HTTPS`.
-- `Worker Pools`: Specify how many workers should be created to handle incoming requests, and determine the buffer size for pending requests.
-- `Authentication`: Supports multiple authentication methods, including token-based and basic authentication.
-- `Traffic Obfuscation`: Encrypts and obfuscates traffic to prevent detection and tampering.
-## Installation
-1. Clone the Repository:
+
+A small HTTP proxy written in Go, meant to be run locally and used from your browser: you point the browser at Groxy, and Groxy shows you (and lets you filter) what your traffic does.
+
+## Two modes
+
+- **Forward proxy** (default, no `-t`): handles plain HTTP requests and HTTPS tunnels (`CONNECT host:port`). For HTTPS the browser does the TLS handshake with the server through the tunnel — Groxy only sees the hostname, never the page, and needs no certificates.
+- **Reverse proxy** (`-t <url>`): forwards every request to one fixed target. Useful to put one front door on a local service.
+
+## Build and run
+
 ```bash
-git clone https://github.com/yourusername/Groxy.git
-cd Groxy
+go build -o groxy .
+./groxy                          # forward proxy on 127.0.0.1:8080
+./groxy -t http://localhost:3000 # reverse proxy to a target
 ```
-2. Build the Project:
+
+Point your browser or a client at it:
+
 ```bash
-go build -o groxy
+curl -x http://127.0.0.1:8080 http://example.com/
+curl -x http://127.0.0.1:8080 https://example.com/
 ```
-3. Run the Proxy:
+
+## Flags
+
+| flag | default | meaning |
+|---|---|---|
+| `-listen` | `127.0.0.1:8080` | address to listen on |
+| `-t` | — | reverse-proxy target URL (http or https); empty means forward proxy |
+| `-timeout` | `30s` | upstream response-header timeout, also the CONNECT dial timeout |
+| `-H` | — | extra header added to outgoing requests, `"Name: value"` |
+| `-auth-method` | `none` | `none`, `token`, or `basic` |
+| `-auth-tokens` | — | comma-separated bearer tokens (token auth) |
+| `-auth-username` / `-auth-password` | — | credentials (basic auth) |
+| `-log-level` | `info` | `debug`, `info`, `warn`, `error` |
+
+Auth fails closed: an unknown method or missing credentials abort startup instead of letting requests through. Both `Authorization` and `Proxy-Authorization` are accepted; `basic` sends `Proxy-Authenticate: Basic realm="groxy"` on 407 so browsers prompt for the password. At `debug` level, header values for `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` are redacted from logs.
+
+## What Groxy does not do
+
+- It does not decrypt HTTPS. Reaching into page content needs an intercepting proxy with a local CA; that is a separate opt-in feature, not the default.
+- It does not make you anonymous. A proxy on your own laptop sees your traffic but changes nothing about your IP or fingerprint. For that you need an upstream hop (Tor, a VPN, a VPS) — upstream chaining is on the list.
+
+## Layout
+
+- `main.go` — flags and wiring
+- `proxy/` — forward proxy (HTTP + CONNECT) and reverse-proxy mode
+- `auth/` — `none` / `token` / `basic` authenticators
+- `logger/` — leveled logger with header redaction
+- `servers/` — listener and graceful shutdown
+
+## Tests
+
 ```bash
-./groxy -http -https -H "X-Custom-Header: MyValue"
+go test ./...
 ```
-## Usage
-Command-Line Options
-- `-t <target>`: Specify the target URL for target-specific mode (e.g., http://example.com).
-- `-transparent`: Run in transparent mode.
-- `-H <header>`: Add a custom header to outgoing requests (e.g., X-Request-ID: 12345).
-- `-http`: Enable the HTTP server (listens on port 8080).
-- `-https`: Enable the HTTPS server (listens on port 8443).
-- `-workers`: Determine the number of workers. Is set to `0` by default.
-- `queue-size`: Detemine the buffer size for pending requests.
-- `-timeout`: Timeout for requests in seconds. Is set to `30` seconds by default.
-- `-obfuscate`: Enable Traffic obfuscation.
-- `-redirect`: Enable `HTTP` to `HTTPS` redirection.
-- `-auth-method`: Authentication method to use (`none`, `token`, or `basic`).
-- `-auth-tokens`: Comma-separated list of valid tokens (for token-based authentication).
-- `-auth-username`: Username for basic authentication.
-- `-auth-password`: Password for basic authentication.
-### Examples
-- Transparent mode with `HTTP/HTTPS` redirection:
-```bash   
-./groxy -transparent -http -https -redirect
-```
-- Target mode with custom header and worker pool management:
-```bash
-./groxy -t http://example.com -http -workers=10 -queue-size=200 -H "X-Request-ID: 12345"
-```
-- Target mode with basic authentication and obfuscation:
-```bash
-./groxy -t http://example.com -http -auth-method=basic -auth-username=admin -auth-password=secret -obfuscate
-```
-## Configuration
-### TLS Certificates
-- Certificates are stored in the `certs` directory:
-   - `certs/server-cert.pem`: The server certificate.
-   - `certs/server-key.pem`: The server private key.
-- You can replace these files with your own certificates if needed.
-- The certificates provided in the repository are for testing purposes.
-### Logging
-- Example log entries:
-```
-[INFO] Starting HTTP server on port 8080
-[INFO] Request: GET http://example.com
-[DEBUG] Header: User-Agent: curl/7.68.0
-[INFO] Response: 200 OK
-[ERROR] Server error: connection refused
-```
-- You can use the following logging functions in your code:
-   - `logger.Info(format string, v ...interface{})`: Logs informational messages.
-   - `logger.Warning(format string, v ...interface{})`: Logs warning messages.
-   - `logger.Error(format string, v ...interface{})`: Logs error messages.
-   - `logger.Debug(format string, v ...interface{})`: Logs debug messages.
-## Code Structure
-- `proxy/`: Contains the core proxy logic, including request/response modification and transparent/target-specific handling.
-- `tls/`: Manages `TLS` certificate generation, rotation, and configuration.
-- `servers/`: Handles `HTTP/HTTPS` server initialization and management.
-- `logger/`: Provides logging functionality for requests, responses, and errors.
-- `certs/`: Stores `TLS` certificates and keys.
-- `auth/`: Contains authentication-related code, including token-based and basic authentication.
+
+## Ideas on the list
+
+Local dashboard (live request log, block rules, stats), upstream chaining (HTTP/SOCKS5), opt-in TLS interception, an obfuscated Groxy-to-Groxy tunnel, and a "free press" clean-reading mode that strips cookie walls from news sites.
+
 ## Contributing
-If you'd like to contribute to Groxy, please follow these steps:
-1. Fork the repository.
-2. Create a new branch for your feature or bugfix.
-3. Submit a pull request with a detailed description of your changes.
+
+Fork, branch, pull request.
